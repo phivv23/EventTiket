@@ -1,0 +1,61 @@
+# Dependencies
+node_modules/
+*/node_modules/
+.pnp
+.pnp.js
+
+# Environment variables & Secrets (CRITICAL)
+.env
+.env.*
+*.env
+backend/.env
+frontend/.env
+!.env.example
+*.pem
+*.key
+*.pfx
+*.pkcs12
+*.cert
+*.crt
+id_rsa
+id_ecdsa
+id_ed25519
+
+# Logs & Runtime
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+logs/
+backend/logs/
+*.log
+
+# Hardhat & Blockchain artifacts
+contracts/cache/
+contracts/artifacts/
+contracts/typechain/
+contracts/typechain-types/
+cache/
+artifacts/
+
+# Database data directories
+mysql_data/
+redis_data/
+mysql_prod_data/
+redis_prod_data/
+*.sqlite
+*.sqlite3
+
+# Build outputs
+frontend/dist/
+frontend/build/
+backend/dist/
+dist/
+build/
+
+# OS, IDE and AI agent caches
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.agents/
+

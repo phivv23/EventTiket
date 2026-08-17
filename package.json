@@ -1,0 +1,32 @@
+{
+  "name": "vietticket-chain",
+  "version": "1.1.0",
+  "description": "Blockchain-Based Smart Event Ticketing, Controlled Resale and Dynamic Access Platform",
+  "private": true,
+  "workspaces": [
+    "frontend",
+    "backend",
+    "contracts"
+  ],
+  "scripts": {
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "dev:node": "npm --prefix contracts run node",
+    "compile:contracts": "npm --prefix contracts run compile",
+    "test:contracts": "npm --prefix contracts test",
+    "deploy:local": "npm --prefix contracts run deploy:local",
+    "docker:up": "docker-compose up -d",
+    "docker:down": "docker-compose down",
+    "docker:logs": "docker-compose logs -f"
+  },
+  "keywords": [
+    "blockchain",
+    "smart-contracts",
+    "ticketing",
+    "account-abstraction",
+    "dynamic-qr",
+    "web3"
+  ],
+  "author": "VietTicket Team",
+  "license": "MIT"
+}

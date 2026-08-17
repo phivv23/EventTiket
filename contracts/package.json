@@ -1,0 +1,20 @@
+{
+  "name": "vietticket-contracts",
+  "version": "1.1.0",
+  "description": "Smart Contracts for VietTicket Chain (RTB, RTT, Marketplace, Registry)",
+  "scripts": {
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "node": "hardhat node",
+    "deploy:local": "hardhat run scripts/deploy.js --network localhost",
+    "deploy:fuji": "hardhat run scripts/deploy_testnet.js --network fuji",
+    "deploy:amoy": "hardhat run scripts/deploy_testnet.js --network amoy",
+    "inspect": "hardhat run scripts/inspect_onchain.js --network localhost"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-toolbox": "^5.0.0",
+    "@openzeppelin/contracts": "^5.0.2",
+    "dotenv": "^16.4.5",
+    "hardhat": "^2.22.6"
+  }
+}
