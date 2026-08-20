@@ -23,9 +23,80 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+let isRefreshing = false;
+let failedQueue = [];
+
+const processQueue = (error, token = null) => {
+  failedQueue.forEach((prom) => {
+    if (error) {
+      prom.reject(error);
+    } else {
+      prom.resolve(token);
+    }
+  });
+  failedQueue = [];
+};
+
 api.interceptors.response.use(
   (response) => response.data,
-  (error) => {
+  async (error) => {
+    const originalRequest = error.config;
+    const status = error.response ? error.response.status : null;
+
+    if (
+      status === 401 &&
+      originalRequest &&
+      !originalRequest._retry &&
+      !originalRequest.url?.includes("/auth/login") &&
+      !originalRequest.url?.includes("/auth/refresh")
+    ) {
+      if (isRefreshing) {
+        return new Promise((resolve, reject) => {
+          failedQueue.push({ resolve, reject });
+        })
+          .then((token) => {
+            originalRequest.headers.Authorization = `Bearer ${token}`;
+            return api(originalRequest);
+          })
+          .catch((err) => Promise.reject(err));
+      }
+
+      originalRequest._retry = true;
+      isRefreshing = true;
+
+      const refreshToken = localStorage.getItem("vietticket_refresh_token");
+      if (!refreshToken) {
+        isRefreshing = false;
+        const message = error.response?.data?.message || error.message || "Authentication required";
+        return Promise.reject(new Error(message));
+      }
+
+      try {
+        const refreshResponse = await axios.post(`${API_BASE_URL}/auth/refresh`, { refreshToken });
+        const newToken = refreshResponse.data?.data?.token;
+        const newRefreshToken = refreshResponse.data?.data?.refreshToken;
+
+        if (newToken) {
+          localStorage.setItem("vietticket_token", newToken);
+          if (newRefreshToken) {
+            localStorage.setItem("vietticket_refresh_token", newRefreshToken);
+          }
+          api.defaults.headers.common.Authorization = `Bearer ${newToken}`;
+          processQueue(null, newToken);
+          originalRequest.headers.Authorization = `Bearer ${newToken}`;
+          return api(originalRequest);
+        }
+      } catch (refreshErr) {
+        processQueue(refreshErr, null);
+        localStorage.removeItem("vietticket_token");
+        localStorage.removeItem("vietticket_refresh_token");
+        localStorage.removeItem("vietticket_user");
+        return Promise.reject(new Error("Session expired. Please log in again."));
+      } finally {
+        isRefreshing = false;
+      }
+    }
+
     const message = error.response?.data?.message || error.message || "An error occurred";
     return Promise.reject(new Error(message));
   }

@@ -17,7 +17,7 @@ class MarketplaceController {
 
   async getListings(req, res, next) {
     try {
-      const data = await marketplaceService.getActiveListings();
+      const data = await marketplaceService.getActiveListings(req.query);
       res.json({ success: true, data });
     } catch (err) {
       next(err);

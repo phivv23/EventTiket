@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import api from "../services/api";
 import { useAuth } from "../hooks/useAuth";
+import { useToast } from "../context/ToastContext";
 import { QRCodeSVG } from "qrcode.react";
 import {
   Ticket,
@@ -22,8 +24,24 @@ import {
   FileText,
 } from "lucide-react";
 
+const listingStatusMeta = {
+  ACTIVE: { label: "Đang niêm yết", style: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" },
+  PENDING_CHAIN: { label: "Đang xác nhận blockchain", style: "bg-amber-500/15 text-amber-300 border-amber-500/30" },
+  PENDING_PAYMENT: { label: "Đang chờ thanh toán", style: "bg-amber-500/15 text-amber-300 border-amber-500/30" },
+  SOLD: { label: "Đã bán", style: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30" },
+  FAILED: { label: "Xử lý thất bại", style: "bg-rose-500/15 text-rose-300 border-rose-500/30" },
+  CANCELLED: { label: "Đã hủy", style: "bg-slate-800 text-slate-400 border-slate-700" },
+  EXPIRED: { label: "Đã hết hạn", style: "bg-slate-800 text-slate-400 border-slate-700" },
+};
+
+function ListingStatus({ status }) {
+  const meta = listingStatusMeta[status] || { label: status || "Chưa xác định", style: "bg-slate-800 text-slate-400 border-slate-700" };
+  return <span className={`px-2.5 py-0.5 rounded-full border text-[11px] font-bold ${meta.style}`}>{meta.label}</span>;
+}
+
 export default function MyTicketsPage() {
   const { user } = useAuth();
+  const toast = useToast();
   const [data, setData] = useState({ rtbs: [], rtts: [], tickets: [] });
   const [myListings, setMyListings] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -33,6 +51,7 @@ export default function MyTicketsPage() {
   const [selectedRtt, setSelectedRtt] = useState(null);
   const [attendeeName, setAttendeeName] = useState("");
   const [attendeeIdCard, setAttendeeIdCard] = useState("");
+  const [attendeeConsent, setAttendeeConsent] = useState(false);
 
   // P2P Transfer State
   const [transferModalRtt, setTransferModalRtt] = useState(null);
@@ -64,6 +83,7 @@ export default function MyTicketsPage() {
       setMyListings(listingsRes.data || []);
     } catch (err) {
       console.error("Failed to load tickets:", err);
+      toast.error("Không thể tải danh sách vé");
     } finally {
       setLoading(false);
     }
@@ -77,11 +97,11 @@ export default function MyTicketsPage() {
   const handleConvertRTB = async (rtbId) => {
     try {
       await api.post(`/tickets/rtb/${rtbId}/convert`);
-      alert("Chuyển đổi RTB sang RTT thành công! (RTB đã được Burn trên Blockchain)");
+      toast.success("Chuyển đổi RTB sang RTT thành công! (RTB đã được Burn trên Blockchain)");
       fetchMyTickets();
       setActiveTab("rtts");
     } catch (err) {
-      alert("Lỗi chuyển đổi: " + err.message);
+      toast.error("Lỗi chuyển đổi: " + (err.response?.data?.message || err.message));
     }
   };
 
@@ -89,7 +109,11 @@ export default function MyTicketsPage() {
   const handleAssignAttendee = async (e) => {
     e.preventDefault();
     if (!attendeeName.trim() || !attendeeIdCard.trim()) {
-      alert("Vui lòng điền họ tên và số CCCD người đi");
+      toast.warning("Vui lòng điền họ tên và số CCCD người đi");
+      return;
+    }
+    if (!attendeeConsent) {
+      toast.warning("Bạn cần xác nhận đồng ý xử lý dữ liệu định danh");
       return;
     }
 
@@ -98,14 +122,15 @@ export default function MyTicketsPage() {
         attendeeName,
         attendeeIdCard,
       });
-      alert("Định danh người tham dự thành công! Vé Final Ticket đã được kích hoạt.");
+      toast.success("Định danh người tham dự thành công! Vé Final Ticket đã được kích hoạt.");
       setSelectedRtt(null);
       setAttendeeName("");
       setAttendeeIdCard("");
+      setAttendeeConsent(false);
       fetchMyTickets();
       setActiveTab("tickets");
     } catch (err) {
-      alert("Lỗi định danh vé: " + err.message);
+      toast.error("Lỗi định danh vé: " + (err.response?.data?.message || err.message));
     }
   };
 
@@ -113,7 +138,7 @@ export default function MyTicketsPage() {
   const handleP2PTransfer = async (e) => {
     e.preventDefault();
     if (!recipientEmail && !recipientAddress) {
-      alert("Vui lòng nhập email hoặc địa chỉ ví người nhận");
+      toast.warning("Vui lòng nhập email hoặc địa chỉ ví người nhận");
       return;
     }
 
@@ -123,13 +148,13 @@ export default function MyTicketsPage() {
         recipientEmail: recipientEmail || undefined,
         recipientAddress: recipientAddress || undefined,
       });
-      alert("Chuyển nhượng vé P2P thành công tới người nhận!");
+      toast.success("Chuyển nhượng vé P2P thành công tới người nhận!");
       setTransferModalRtt(null);
       setRecipientEmail("");
       setRecipientAddress("");
       fetchMyTickets();
     } catch (err) {
-      alert("Lỗi chuyển nhượng: " + err.message);
+      toast.error("Lỗi chuyển nhượng: " + (err.response?.data?.message || err.message));
     } finally {
       setTransferring(false);
     }
@@ -140,7 +165,7 @@ export default function MyTicketsPage() {
     e.preventDefault();
     const priceNum = parseFloat(listingPrice);
     if (!priceNum || priceNum <= 0) {
-      alert("Vui lòng nhập giá bán hợp lệ");
+      toast.warning("Vui lòng nhập giá bán hợp lệ");
       return;
     }
 
@@ -151,13 +176,13 @@ export default function MyTicketsPage() {
         assetId: listingModalRtt.id,
         listingPrice: priceNum,
       });
-      alert("Đăng bán vé lên sàn Marketplace thành công! RTT đã được khóa ký quỹ (Operator Escrow).");
+      toast.success("Đăng bán vé lên sàn thành công! RTT đã được khóa ký quỹ (Operator Escrow).");
       setListingModalRtt(null);
       setListingPrice("");
       fetchMyTickets();
       setActiveTab("listings");
     } catch (err) {
-      alert("Lỗi đăng bán vé: " + err.message);
+      toast.error("Lỗi đăng bán vé: " + (err.response?.data?.message || err.message));
     } finally {
       setListingSubmitting(false);
     }
@@ -165,13 +190,12 @@ export default function MyTicketsPage() {
 
   // Cancel Listing
   const handleCancelListing = async (listingId) => {
-    if (!confirm("Bạn có chắc chắn muốn hủy niêm yết vé này và rút về ví?")) return;
     try {
       await api.post(`/marketplace/listings/${listingId}/cancel`);
-      alert("Đã hủy niêm yết thành công. RTT đã mở khóa trở lại ví của bạn!");
+      toast.success("Đã hủy niêm yết thành công. RTT đã mở khóa trở lại ví của bạn!");
       fetchMyTickets();
     } catch (err) {
-      alert("Lỗi: " + err.message);
+      toast.error("Lỗi hủy niêm yết: " + (err.response?.data?.message || err.message));
     }
   };
 
@@ -183,7 +207,7 @@ export default function MyTicketsPage() {
       setQrPayload(res.data);
       setQrCountdown(res.data.expiresIn || 15);
     } catch (err) {
-      alert("Lỗi tạo QR: " + err.message);
+      toast.error("Lỗi tạo QR: " + (err.response?.data?.message || err.message));
     }
   };
 
@@ -209,6 +233,7 @@ export default function MyTicketsPage() {
     if (qrPayload?.qrString) {
       navigator.clipboard.writeText(qrPayload.qrString);
       setCopiedPayload(true);
+      toast.info("Đã sao chép chuỗi mã hóa Dynamic QR để quét kiểm tra");
       setTimeout(() => setCopiedPayload(false), 2000);
     }
   };
@@ -469,13 +494,7 @@ export default function MyTicketsPage() {
                 <div key={lst.id} className="glass-card rounded-3xl p-6 border border-slate-800 space-y-4 flex flex-col justify-between shadow-xl">
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                        lst.status === "ACTIVE"
-                          ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                          : "bg-slate-800 text-slate-400"
-                      }`}>
-                        {lst.status === "ACTIVE" ? "🟢 ĐANG NIÊM YẾT" : lst.status}
-                      </span>
+                      <ListingStatus status={lst.status} />
                       <span className="text-xs text-slate-400">Phí sàn: {Number(lst.fee_amount).toLocaleString("vi-VN")} VND</span>
                     </div>
 
@@ -547,9 +566,26 @@ export default function MyTicketsPage() {
                 <span>Thông tin người tham dự sẽ được băm mã hash on-chain và đối chiếu tại cổng soát vé.</span>
               </div>
 
+              <label className="flex items-start gap-3 rounded-2xl border border-slate-800 bg-slate-900/70 p-3 text-xs text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={attendeeConsent}
+                  onChange={(e) => setAttendeeConsent(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-indigo-500"
+                  required
+                />
+                <span>
+                  Tôi xác nhận đã có sự đồng ý của người tham dự và chấp thuận việc xử lý CCCD theo{" "}
+                  <Link to="/privacy" target="_blank" className="font-semibold text-indigo-300 hover:text-indigo-200 underline underline-offset-2">
+                    Chính sách quyền riêng tư
+                  </Link>.
+                </span>
+              </label>
+
               <button
                 type="submit"
-                className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm transition-all shadow-lg shadow-indigo-600/30"
+                disabled={!attendeeConsent}
+                className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 text-white font-semibold text-sm transition-all shadow-lg shadow-indigo-600/30"
               >
                 Xác nhận & Phát hành Final Ticket
               </button>

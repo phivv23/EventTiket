@@ -12,6 +12,7 @@ import "./interfaces/ITicketRight.sol";
  * @dev Manages secondary ticket resale, on-chain price caps, and operator escrow execution for VND fiat flows.
  */
 contract TicketMarketplace is AccessControl, Pausable, ReentrancyGuard, ITicketMarketplace {
+    uint256 private constant PLATFORM_MAX_MULTIPLIER_BPS = 11000;
     bytes32 public constant OPERATOR_ROLE = keccak256("OPERATOR_ROLE");
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
 
@@ -38,6 +39,7 @@ contract TicketMarketplace is AccessControl, Pausable, ReentrancyGuard, ITicketM
     ) external whenNotPaused nonReentrant returns (uint256) {
         address seller = _msgSender();
         require(ticketRightContract.ownerOf(tokenId) == seller, "Caller is not asset owner");
+        require(maxMultiplierBps <= PLATFORM_MAX_MULTIPLIER_BPS, "Multiplier exceeds platform cap");
 
         ITicketRight.AssetData memory asset = ticketRightContract.getAsset(tokenId);
         require(asset.status == ITicketRight.RightStatus.ACTIVE, "Asset not in active state");

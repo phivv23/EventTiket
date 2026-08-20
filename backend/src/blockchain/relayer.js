@@ -2,6 +2,14 @@ const { ethers } = require("ethers");
 const { provider, relayerWallet, ticketRightContract, ticketMarketplaceContract, ticketRegistryContract } = require("./contracts");
 const pool = require("../config/database");
 const logger = require("../utils/logger");
+const { validateRuntimeConfig } = require("../config/runtime");
+const runtime = validateRuntimeConfig(process.env);
+
+function requireContract(contract, name) {
+  if (contract) return true;
+  if (!runtime.allowMocks) throw new Error(`${name} contract is not configured`);
+  return false;
+}
 
 class BlockchainRelayer {
   /**
@@ -28,7 +36,7 @@ class BlockchainRelayer {
    * Mint RTB on-chain
    */
   async mintRTBOnChain(toAddress, eventId, categoryId, originalPrice, expiresAt) {
-    if (!ticketRightContract) {
+    if (!requireContract(ticketRightContract, "TicketRight")) {
       logger.warn("[BlockchainRelayer] ticketRightContract address not configured, generating mock tx");
       const mockTokenId = Math.floor(100000 + Math.random() * 900000);
       return { txHash: "0xmock_" + Date.now() + "_" + Math.floor(Math.random() * 1000), tokenId: mockTokenId };
@@ -51,7 +59,7 @@ class BlockchainRelayer {
         { ...feeData }
       );
 
-      const receipt = await tx.wait(1);
+      const receipt = await tx.wait(runtime.blockchainConfirmations);
       let tokenId = 1;
       for (const log of receipt.logs) {
         try {
@@ -76,8 +84,7 @@ class BlockchainRelayer {
       return { txHash: receipt.hash, tokenId };
     } catch (err) {
       logger.error("[BlockchainRelayer] Error minting RTB on-chain: " + err.message);
-      const fallbackTokenId = Math.floor(100000 + Math.random() * 900000);
-      return { txHash: "0xfallback_" + Date.now(), tokenId: fallbackTokenId };
+      throw err;
     }
   }
 
@@ -85,7 +92,7 @@ class BlockchainRelayer {
    * Register ticket in TicketRegistry on-chain
    */
   async registerTicketOnChain(ticketHash, eventId, rttTokenId) {
-    if (!ticketRegistryContract) {
+    if (!requireContract(ticketRegistryContract, "TicketRegistry")) {
       return { txHash: "0xmock_reg_" + Date.now() };
     }
 
@@ -97,7 +104,7 @@ class BlockchainRelayer {
       const feeData = await this.getOptimalFeeData();
 
       const tx = await ticketRegistryContract.registerTicket(safeHashBytes32, eventIdBytes32, rttTokenId || 0, { ...feeData });
-      const receipt = await tx.wait(1);
+      const receipt = await tx.wait(runtime.blockchainConfirmations);
 
       try {
         await pool.query(
@@ -111,7 +118,7 @@ class BlockchainRelayer {
       return { txHash: receipt.hash };
     } catch (err) {
       logger.error("[BlockchainRelayer] Error registering ticket on-chain: " + err.message);
-      return { txHash: "0xreg_fallback_" + Date.now() };
+      throw err;
     }
   }
 
@@ -119,7 +126,7 @@ class BlockchainRelayer {
    * Mark ticket as USED in TicketRegistry on-chain
    */
   async markTicketUsedOnChain(ticketHash) {
-    if (!ticketRegistryContract) {
+    if (!requireContract(ticketRegistryContract, "TicketRegistry")) {
       return { txHash: "0xmock_used_" + Date.now() };
     }
 
@@ -130,7 +137,7 @@ class BlockchainRelayer {
       const feeData = await this.getOptimalFeeData();
 
       const tx = await ticketRegistryContract.markTicketUsed(safeHashBytes32, { ...feeData });
-      const receipt = await tx.wait(1);
+      const receipt = await tx.wait(runtime.blockchainConfirmations);
 
       try {
         await pool.query(
@@ -144,7 +151,111 @@ class BlockchainRelayer {
       return { txHash: receipt.hash };
     } catch (err) {
       logger.error("[BlockchainRelayer] Error marking ticket used on-chain: " + err.message);
-      return { txHash: "0xused_fallback_" + Date.now() };
+      throw err;
+    }
+  }
+
+  /**
+   * Convert RTB to RTT on-chain (Burns RTB, Mints RTT)
+   */
+  async convertRTBToRTTOnChain(rtbTokenId, rttUri = "") {
+    if (!requireContract(ticketRightContract, "TicketRight")) {
+      const mockRttTokenId = Math.floor(200000 + Math.random() * 800000);
+      return { txHash: "0xmock_convert_" + Date.now(), rttTokenId: mockRttTokenId };
+    }
+
+    try {
+      const feeData = await this.getOptimalFeeData();
+      const tx = await ticketRightContract.convertRTBToRTT(
+        rtbTokenId,
+        rttUri || `https://api.vietticket.vn/metadata/rtt/${rtbTokenId}`,
+        { ...feeData }
+      );
+      const receipt = await tx.wait(runtime.blockchainConfirmations);
+
+      let rttTokenId = Number(rtbTokenId) + 1000;
+      for (const log of receipt.logs) {
+        try {
+          const parsed = ticketRightContract.interface.parseLog(log);
+          if (parsed && parsed.name === "RTTMinted") {
+            rttTokenId = Number(parsed.args.tokenId);
+            break;
+          }
+        } catch (_) {}
+      }
+
+      try {
+        await pool.query(
+          `INSERT INTO blockchain_transactions (id, tx_hash, action_type, entity_type, entity_id, chain_id, status, gas_used, confirmed_at)
+           VALUES (UUID(), ?, 'CONVERT_RTB_TO_RTT', 'RTT', ?, 31337, 'CONFIRMED', ?, NOW())`,
+          [receipt.hash, String(rttTokenId), Number(receipt.gasUsed || 0)]
+        );
+      } catch (_) {}
+
+      logger.info(`[BlockchainRelayer] Converted RTB #${rtbTokenId} -> RTT #${rttTokenId} (TX: ${receipt.hash})`);
+      return { txHash: receipt.hash, rttTokenId };
+    } catch (err) {
+      logger.error("[BlockchainRelayer] Error converting RTB to RTT on-chain: " + err.message);
+      throw err;
+    }
+  }
+
+  /**
+   * Transfer RTT token on-chain (P2P Gift / Transfer)
+   */
+  async transferRTTOnChain(fromAddress, toAddress, tokenId) {
+    if (!requireContract(ticketRightContract, "TicketRight")) {
+      return { txHash: "0xmock_p2p_" + Date.now() };
+    }
+
+    try {
+      const feeData = await this.getOptimalFeeData();
+      const tx = await ticketRightContract.transferFrom(fromAddress, toAddress, tokenId, { ...feeData });
+      const receipt = await tx.wait(runtime.blockchainConfirmations);
+
+      try {
+        await pool.query(
+          `INSERT INTO blockchain_transactions (id, tx_hash, action_type, entity_type, entity_id, chain_id, status, gas_used, confirmed_at)
+           VALUES (UUID(), ?, 'P2P_TRANSFER', 'RTT', ?, 31337, 'CONFIRMED', ?, NOW())`,
+          [receipt.hash, String(tokenId), Number(receipt.gasUsed || 0)]
+        );
+      } catch (_) {}
+
+      logger.info(`[BlockchainRelayer] Transferred RTT #${tokenId} from ${fromAddress} to ${toAddress} (TX: ${receipt.hash})`);
+      return { txHash: receipt.hash };
+    } catch (err) {
+      logger.error("[BlockchainRelayer] Error transferring RTT on-chain: " + err.message);
+      throw err;
+    }
+  }
+
+  /**
+   * Execute Operator Sale on-chain (Marketplace Operator Escrow)
+   */
+  async executeOperatorSaleOnChain(listingId, buyerAddress, feeAmount = 0) {
+    if (!requireContract(ticketMarketplaceContract, "TicketMarketplace")) {
+      return { txHash: "0xmock_escrow_" + Date.now() };
+    }
+
+    try {
+      const feeData = await this.getOptimalFeeData();
+      const feeInWei = ethers.parseUnits(String(feeAmount || 0), "wei");
+      const tx = await ticketMarketplaceContract.executeOperatorSale(listingId, buyerAddress, feeInWei, { ...feeData });
+      const receipt = await tx.wait(runtime.blockchainConfirmations);
+
+      try {
+        await pool.query(
+          `INSERT INTO blockchain_transactions (id, tx_hash, action_type, entity_type, entity_id, chain_id, status, gas_used, confirmed_at)
+           VALUES (UUID(), ?, 'RESALE_OPERATOR_ESCROW', 'LISTING', ?, 31337, 'CONFIRMED', ?, NOW())`,
+          [receipt.hash, String(listingId), Number(receipt.gasUsed || 0)]
+        );
+      } catch (_) {}
+
+      logger.info(`[BlockchainRelayer] Executed Operator Resale for Listing #${listingId} -> Buyer ${buyerAddress} (TX: ${receipt.hash})`);
+      return { txHash: receipt.hash };
+    } catch (err) {
+      logger.error("[BlockchainRelayer] Error executing operator sale on-chain: " + err.message);
+      throw err;
     }
   }
 }

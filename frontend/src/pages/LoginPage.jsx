@@ -1,11 +1,13 @@
 import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
+import { useToast } from "../context/ToastContext";
 import { Ticket, UserPlus, LogIn, Building2, User } from "lucide-react";
 
 export default function LoginPage() {
   const { login, register } = useAuth();
   const navigate = useNavigate();
+  const toast = useToast();
 
   const [mode, setMode] = useState("login"); // "login" | "register"
   const [email, setEmail] = useState("");
@@ -24,6 +26,7 @@ export default function LoginPage() {
     try {
       if (mode === "login") {
         const loggedUser = await login(email, password);
+        toast.success(`Chào mừng trở lại, ${loggedUser.fullName || loggedUser.email}!`);
         if (loggedUser?.role === "ORGANIZER" || loggedUser?.role === "ADMIN") {
           navigate("/dashboard");
         } else {
@@ -32,6 +35,7 @@ export default function LoginPage() {
       } else {
         if (!fullName.trim()) throw new Error("Vui lòng nhập họ và tên");
         const newUser = await register({ email, password, fullName, phone, role });
+        toast.success("Đăng ký tài khoản và khởi tạo ví Web3 thành công!");
         if (newUser?.role === "ORGANIZER") {
           navigate("/dashboard");
         } else {
@@ -39,7 +43,9 @@ export default function LoginPage() {
         }
       }
     } catch (err) {
-      setError(err.response?.data?.error || err.message || "Thao tác thất bại");
+      const errMsg = err.response?.data?.message || err.response?.data?.error || err.message || "Thao tác thất bại";
+      setError(errMsg);
+      toast.error(errMsg);
     } finally {
       setLoading(false);
     }
@@ -164,7 +170,7 @@ export default function LoginPage() {
             <input
               type="password"
               required
-              placeholder="Tối thiểu 6 ký tự"
+              placeholder="Tối thiểu 10 ký tự"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-white text-sm outline-none focus:border-indigo-500"

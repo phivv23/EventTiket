@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import api from "../services/api";
 import { useAuth } from "../hooks/useAuth";
+import { useToast } from "../context/ToastContext";
+import WaitingRoomModal from "../components/WaitingRoomModal";
 import {
   Calendar,
   MapPin,
@@ -23,12 +25,14 @@ import {
   X,
   ExternalLink,
   Zap,
+  Users,
 } from "lucide-react";
 
 export default function EventDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const toast = useToast();
 
   const [event, setEvent] = useState(null);
   const [selectedCategory, setSelectedCategory] = useState(null);
@@ -38,6 +42,10 @@ export default function EventDetailPage() {
   const [purchasing, setPurchasing] = useState(false);
   const [error, setError] = useState(null);
   const [successData, setSuccessData] = useState(null);
+
+  // Virtual Waiting Room State
+  const [showWaitingRoom, setShowWaitingRoom] = useState(false);
+  const [hasAccessPass, setHasAccessPass] = useState(false);
 
   // Seat Map & Lock State
   const [selectedSection, setSelectedSection] = useState(null);
@@ -49,8 +57,10 @@ export default function EventDetailPage() {
   // Payment Modal State
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [paymentData, setPaymentData] = useState(null);
-  const [simulatingWebhook, setSimulatingWebhook] = useState(false);
+  const [paymentStatus, setPaymentStatus] = useState("PENDING");
+  const [paymentStatusError, setPaymentStatusError] = useState("");
   const [copiedMemo, setCopiedMemo] = useState(false);
+  const [paymentCountdown, setPaymentCountdown] = useState(900); // 15 mins (900s)
 
   useEffect(() => {
     async function fetchEvent() {
@@ -81,41 +91,168 @@ export default function EventDetailPage() {
           clearInterval(timer);
           setSelectedSeat(null);
           setSeatLockToken(null);
+          toast.warning("Đã hết thời gian giữ chỗ ghế! Ghế đã được tự động mở khóa.");
           return null;
         }
         return prev - 1;
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [lockExpiresIn]);
+  }, [lockExpiresIn, toast]);
 
-  const handleSelectSeat = async (seat) => {
-    if (!user) {
-      navigate("/login");
-      return;
-    }
-    if (seat.isTemporarilyLocked || seat.status === "SOLD") return;
+  // Checkout Polling & 15m Countdown
+  useEffect(() => {
+    if (!showPaymentModal || !paymentData?.orderId) return;
+
+    setPaymentCountdown(900);
+    setPaymentStatus("PENDING");
+    setPaymentStatusError("");
+    const countdownTimer = setInterval(() => {
+      setPaymentCountdown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+
+    // Auto-polling order status every 3 seconds
+    const statusPoller = setInterval(async () => {
+      try {
+        const statusRes = await api.get(`/payments/${paymentData.orderId}/status`);
+        const nextStatus = statusRes.data?.data?.status || statusRes.data?.status;
+        if (nextStatus) setPaymentStatus(nextStatus);
+        if (nextStatus === "PAID") {
+          clearInterval(statusPoller);
+          clearInterval(countdownTimer);
+          setShowPaymentModal(false);
+          toast.success("Thanh toán thành công! Vé RTB đã được phát hành và ghi nhận vào ví của bạn.");
+          navigate("/my-tickets?orderStatus=success");
+        } else if (["FAILED", "CANCELLED", "EXPIRED"].includes(nextStatus)) {
+          clearInterval(statusPoller);
+          clearInterval(countdownTimer);
+        }
+      } catch (err) {
+        setPaymentStatusError("Mất kết nối khi kiểm tra thanh toán. Hệ thống sẽ tự thử lại.");
+      }
+    }, 3000);
+
+    return () => {
+      clearInterval(countdownTimer);
+      clearInterval(statusPoller);
+    };
+  }, [showPaymentModal, paymentData?.orderId, navigate, toast]);
+
+  const handleDeselectSeat = async () => {
+    if (!selectedSeat) return;
+    const currentSeat = selectedSeat;
+    const currentToken = seatLockToken;
 
     setLocking(true);
-    setError(null);
     try {
-      const res = await api.post(`/events/${event.id}/seats/lock`, { seatId: seat.id });
-      setSelectedSeat(seat);
-      setSeatLockToken(res.data.lockToken);
-      setLockExpiresIn(res.data.expiresIn);
+      if (currentToken) {
+        await api.post(`/events/${event.id}/seats/unlock`, {
+          seatId: currentSeat.id,
+          lockToken: currentToken,
+        });
+      }
+      setSelectedSeat(null);
+      setSeatLockToken(null);
+      setLockExpiresIn(null);
+
+      // Free seat in local event state
+      setEvent((prev) => ({
+        ...prev,
+        seats: prev.seats?.map((s) => (s.id === currentSeat.id ? { ...s, isTemporarilyLocked: false } : s)),
+      }));
+
+      toast.info(`Đã hủy chọn ghế ${currentSeat.row_label}${currentSeat.seat_number}`);
     } catch (err) {
-      setError(err.message || "Ghế đang được giữ bởi người khác");
+      console.error("Failed to unlock seat:", err);
+      setSelectedSeat(null);
+      setSeatLockToken(null);
+      setLockExpiresIn(null);
     } finally {
       setLocking(false);
     }
   };
 
-  const handleOpenPayment = async () => {
+  const handleSelectSeat = async (seat) => {
+    if (!user) {
+      toast.warning("Vui lòng đăng nhập để chọn ghế và giữ chỗ");
+      navigate("/login");
+      return;
+    }
+
+    // 1. If clicking the already selected seat -> toggle to deselect & unlock
+    if (selectedSeat?.id === seat.id) {
+      await handleDeselectSeat();
+      return;
+    }
+
+    // 2. If seat is sold or locked by someone else
+    if (seat.status === "SOLD") {
+      toast.warning("Ghế này đã bán");
+      return;
+    }
+    if (seat.isTemporarilyLocked && (!selectedSeat || selectedSeat.id !== seat.id)) {
+      toast.warning("Ghế này đang được người khác giữ chỗ. Vui lòng chọn ghế khác.");
+      return;
+    }
+
+    setLocking(true);
+    setError(null);
+    try {
+      // 3. If currently holding another seat, release it first
+      if (selectedSeat && seatLockToken) {
+        try {
+          await api.post(`/events/${event.id}/seats/unlock`, {
+            seatId: selectedSeat.id,
+            lockToken: seatLockToken,
+          });
+        } catch (_) {}
+      }
+
+      const res = await api.post(`/events/${event.id}/seats/lock`, { seatId: seat.id });
+      const lockData = res.data?.data || res.data;
+      const prevSeatId = selectedSeat?.id;
+
+      setSelectedSeat(seat);
+      setSeatLockToken(lockData.lockToken);
+      setLockExpiresIn(lockData.expiresIn || 600);
+      setQuantity(1); // Pin quantity to 1 when selecting a specific seat
+
+      // Update seats state locally
+      setEvent((prev) => ({
+        ...prev,
+        seats: prev.seats?.map((s) => {
+          if (s.id === seat.id) return { ...s, isTemporarilyLocked: true };
+          if (prevSeatId && s.id === prevSeatId) return { ...s, isTemporarilyLocked: false };
+          return s;
+        }),
+      }));
+
+      toast.success(`Đã giữ chỗ ghế Hàng ${seat.row_label} - Số ${seat.seat_number} trong 10 phút!`);
+    } catch (err) {
+      const errMsg = err.response?.data?.message || err.message || "Ghế đang được giữ bởi người khác";
+      setError(errMsg);
+      toast.error(errMsg);
+    } finally {
+      setLocking(false);
+    }
+  };
+
+  const initiatePurchaseFlow = () => {
     if (!user) {
       navigate("/login");
       return;
     }
 
+    // If event is in high demand and user hasn't gotten accessPass yet, enter waiting room
+    if (!hasAccessPass && event?.sales_status === "GENERAL_SALE") {
+      setShowWaitingRoom(true);
+      return;
+    }
+
+    handleOpenPayment();
+  };
+
+  const handleOpenPayment = async () => {
     setPurchasing(true);
     setError(null);
     try {
@@ -156,48 +293,11 @@ export default function EventDetailPage() {
       setShowPaymentModal(true);
       setSuccessData(orderData);
     } catch (err) {
-      setError(err.response?.data?.error || err.message || "Không thể khởi tạo đơn hàng");
+      const errMsg = err.response?.data?.message || err.message || "Không thể khởi tạo đơn hàng";
+      setError(errMsg);
+      toast.error(errMsg);
     } finally {
       setPurchasing(false);
-    }
-  };
-
-  const handleSimulateWebhook = async () => {
-    if (!paymentData) return;
-    setSimulatingWebhook(true);
-    try {
-      if (paymentData.isPayOS) {
-        await api.post("/payments/payos-webhook", {
-          code: "00",
-          desc: "success",
-          data: {
-            orderCode: paymentData.payosOrderCode,
-            amount: paymentData.amount,
-            description: `VTK ${paymentData.orderCode}`,
-            accountNumber: paymentData.accountNumber,
-            reference: "PAYOS-SIM-TX-" + Date.now(),
-            transactionDateTime: new Date().toISOString(),
-            currency: "VND",
-            paymentLinkId: paymentData.paymentLinkId,
-            code: "00",
-            desc: "Thanh toán PayOS thành công",
-          },
-        });
-      } else {
-        await api.post("/payments/webhook", {
-          orderCode: paymentData.orderCode,
-          transactionId: "MOCK-TX-" + Date.now(),
-          amount: paymentData.amount,
-          paymentMethod: "VIETQR",
-        });
-      }
-
-      setShowPaymentModal(false);
-      navigate("/my-tickets?orderStatus=success");
-    } catch (err) {
-      alert("Lỗi xác nhận thanh toán: " + err.message);
-    } finally {
-      setSimulatingWebhook(false);
     }
   };
 
@@ -205,6 +305,7 @@ export default function EventDetailPage() {
     if (!text) return;
     navigator.clipboard.writeText(text);
     setCopiedMemo(true);
+    toast.info(`Đã sao chép: ${text}`);
     setTimeout(() => setCopiedMemo(false), 2000);
   };
 
@@ -257,8 +358,19 @@ export default function EventDetailPage() {
                 <p className="text-xs text-slate-400">Chọn khán đài và vị trí ghế mong muốn để giữ chỗ tức thì</p>
               </div>
               {selectedSeat && (
-                <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-bold">
-                  <CheckCircle2 className="w-4 h-4" /> Đã giữ Hàng {selectedSeat.row_label} - Ghế {selectedSeat.seat_number}
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-bold">
+                    <CheckCircle2 className="w-4 h-4" /> Đã giữ Hàng {selectedSeat.row_label} - Ghế {selectedSeat.seat_number}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDeselectSeat}
+                    disabled={locking}
+                    className="px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-semibold flex items-center gap-1 transition-all"
+                    title="Bấm để hủy chọn ghế"
+                  >
+                    <X className="w-3.5 h-3.5" /> Hủy chọn
+                  </button>
                 </div>
               )}
             </div>
@@ -298,12 +410,21 @@ export default function EventDetailPage() {
                   return (
                     <button
                       key={seat.id}
+                      type="button"
                       onClick={() => handleSelectSeat(seat)}
-                      disabled={isLocked || isSold || locking}
-                      title={`Hàng ${seat.row_label} - Ghế ${seat.seat_number} (${seat.status})`}
+                      disabled={(isLocked && !isSelected) || isSold || locking}
+                      title={
+                        isSelected
+                          ? "Bấm vào để hủy chọn ghế này"
+                          : isSold
+                          ? "Ghế đã bán"
+                          : isLocked
+                          ? "Ghế đang được người khác giữ chỗ"
+                          : `Hàng ${seat.row_label} - Ghế ${seat.seat_number}`
+                      }
                       className={`h-10 rounded-xl text-[11px] font-mono font-bold flex flex-col items-center justify-center transition-all ${
                         isSelected
-                          ? "bg-indigo-600 text-white shadow-lg shadow-indigo-600/40 scale-105"
+                          ? "bg-indigo-600 text-white shadow-lg shadow-indigo-600/40 scale-105 ring-2 ring-indigo-400"
                           : isSold
                           ? "bg-slate-900 text-slate-600 border border-slate-800 cursor-not-allowed"
                           : isLocked
@@ -390,24 +511,51 @@ export default function EventDetailPage() {
                   </div>
                 </div>
 
+                {/* Selected Seat Indicator in Booking Form */}
+                {selectedSeat && (
+                  <div className="p-3 rounded-2xl bg-indigo-950/60 border border-indigo-500/30 text-xs flex items-center justify-between animate-fade-in">
+                    <div className="flex items-center gap-2 text-indigo-200">
+                      <Layers className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <div>
+                        <span className="text-[11px] text-slate-400 block">Vị trí ghế đã giữ chỗ:</span>
+                        <strong className="text-white font-mono text-sm">
+                          Hàng {selectedSeat.row_label} - Ghế {selectedSeat.seat_number}
+                        </strong>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleDeselectSeat}
+                      disabled={locking}
+                      className="px-2.5 py-1 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 text-[11px] font-bold flex items-center gap-1 transition-all"
+                    >
+                      <X className="w-3.5 h-3.5" /> Hủy
+                    </button>
+                  </div>
+                )}
+
                 {/* Quantity */}
                 <div className="space-y-2">
                   <label className="text-xs font-semibold text-slate-300">Số lượng vé:</label>
                   <div className="flex items-center gap-3">
                     <button
                       onClick={() => setQuantity(Math.max(1, quantity - 1))}
-                      className="w-10 h-10 rounded-xl bg-slate-900 border border-slate-800 text-white font-bold flex items-center justify-center hover:bg-slate-800 transition-colors"
+                      disabled={Boolean(selectedSeat)}
+                      className="w-10 h-10 rounded-xl bg-slate-900 border border-slate-800 disabled:opacity-50 text-white font-bold flex items-center justify-center hover:bg-slate-800 transition-colors"
                     >
                       -
                     </button>
                     <span className="font-bold text-white text-base px-2">{quantity}</span>
                     <button
                       onClick={() => setQuantity(Math.min(4, quantity + 1))}
-                      className="w-10 h-10 rounded-xl bg-slate-900 border border-slate-800 text-white font-bold flex items-center justify-center hover:bg-slate-800 transition-colors"
+                      disabled={Boolean(selectedSeat)}
+                      className="w-10 h-10 rounded-xl bg-slate-900 border border-slate-800 disabled:opacity-50 text-white font-bold flex items-center justify-center hover:bg-slate-800 transition-colors"
                     >
                       +
                     </button>
-                    <span className="text-[11px] text-slate-500 ml-auto">(Tối đa 4 vé/user)</span>
+                    <span className="text-[11px] text-slate-500 ml-auto">
+                      {selectedSeat ? "(Khóa 1 vé theo ghế chọn)" : "(Tối đa 4 vé/user)"}
+                    </span>
                   </div>
                 </div>
 
@@ -465,7 +613,7 @@ export default function EventDetailPage() {
                 </div>
 
                 <button
-                  onClick={handleOpenPayment}
+                  onClick={initiatePurchaseFlow}
                   disabled={purchasing}
                   className="w-full py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/30 transition-all hover:scale-[1.02]"
                 >
@@ -477,6 +625,20 @@ export default function EventDetailPage() {
           </div>
         </div>
       </div>
+
+      {/* Virtual Waiting Room Modal */}
+      {showWaitingRoom && event && (
+        <WaitingRoomModal
+          event={event}
+          onAdmitted={(pass) => {
+            setHasAccessPass(true);
+            setShowWaitingRoom(false);
+            toast.success("Bạn đã qua phòng chờ! Tiếp tục thanh toán...");
+            handleOpenPayment();
+          }}
+          onClose={() => setShowWaitingRoom(false)}
+        />
+      )}
 
       {/* Dynamic Payment Modal (PayOS / VietQR) */}
       {showPaymentModal && paymentData && (
@@ -497,6 +659,34 @@ export default function EventDetailPage() {
               <h3 className="text-xl font-extrabold text-white">Quét mã chuyển khoản tức thì</h3>
               <p className="text-xs text-slate-400">Mở App Ngân hàng bất kỳ để quét mã và tự động nhận vé</p>
             </div>
+
+            {/* 15m Countdown Banner & Live Polling Status */}
+            <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-between text-xs">
+              <div className="flex items-center gap-2 text-amber-300 font-medium">
+                <Clock className="w-4 h-4 text-amber-400 animate-pulse" />
+                <span>Hết hạn giữ chỗ sau:</span>
+              </div>
+              <div className="font-mono font-bold text-amber-400 text-sm">
+                {Math.floor(paymentCountdown / 60).toString().padStart(2, "0")}:
+                {(paymentCountdown % 60).toString().padStart(2, "0")}
+              </div>
+            </div>
+
+            {/* Live Auto-detecting indicator */}
+            <div className={`flex items-center justify-center gap-2 text-[11px] py-2 px-3 rounded-xl border ${
+              ["FAILED", "CANCELLED", "EXPIRED"].includes(paymentStatus)
+                ? "text-rose-300 bg-rose-950/40 border-rose-500/20"
+                : "text-amber-300 bg-amber-950/40 border-amber-500/20"
+            }`}>
+              <Clock className="w-3.5 h-3.5" />
+              <span>
+                {paymentStatus === "FAILED" && "Thanh toán thất bại. Bạn có thể đóng cửa sổ và tạo lại đơn."}
+                {paymentStatus === "CANCELLED" && "Giao dịch đã bị hủy. Không chuyển tiền cho đơn này."}
+                {paymentStatus === "EXPIRED" && "Đơn đã hết hạn giữ chỗ. Vui lòng tạo đơn mới."}
+                {!["FAILED", "CANCELLED", "EXPIRED"].includes(paymentStatus) && "Đang chờ cổng thanh toán xác nhận giao dịch."}
+              </span>
+            </div>
+            {paymentStatusError && <p role="status" className="text-center text-[11px] text-slate-400">{paymentStatusError}</p>}
 
             {/* QR Image Frame */}
             <div className="flex justify-center p-3 rounded-2xl bg-white max-w-[260px] mx-auto shadow-xl">
@@ -545,17 +735,6 @@ export default function EventDetailPage() {
               </div>
             </div>
 
-            {/* Webhook Simulator Action */}
-            <div className="space-y-2">
-              <button
-                onClick={handleSimulateWebhook}
-                disabled={simulatingWebhook}
-                className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/30 transition-all hover:scale-105"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                {simulatingWebhook ? "Đang xử lý Webhook..." : "Mô phỏng Thanh toán PayOS Thành Công (Test Webhook)"}
-              </button>
-            </div>
           </div>
         </div>
       )}

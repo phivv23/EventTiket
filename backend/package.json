@@ -5,8 +5,11 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
+    "start:outbox": "node src/outbox.js",
+    "start:worker": "node src/worker.js",
     "dev": "nodemon src/server.js",
-    "db:clean": "node ../database/scripts/clean_slate_reset.js"
+    "db:clean": "node ../database/scripts/clean_slate_reset.js",
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "@payos/node": "^2.0.5",
@@ -23,7 +26,7 @@
     "morgan": "^1.10.0",
     "mysql2": "^3.10.1",
     "nodemailer": "^9.0.5",
-    "uuid": "^10.0.0",
+    "uuid": "^11.1.1",
     "winston": "^3.19.0",
     "zod": "^3.23.8"
   },

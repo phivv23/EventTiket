@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import api from "../services/api";
 import { useAuth } from "../hooks/useAuth";
+import { useToast } from "../context/ToastContext";
 import {
   BarChart3,
   TrendingUp,
@@ -24,10 +25,12 @@ import {
   Check,
   Zap,
   Key,
+  Download,
 } from "lucide-react";
 
 export default function OrganizerDashboardPage() {
   const { user } = useAuth();
+  const toast = useToast();
   const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -43,7 +46,6 @@ export default function OrganizerDashboardPage() {
     payosChecksumKey: "",
   });
   const [savingBank, setSavingBank] = useState(false);
-  const [bankSaveMsg, setBankSaveMsg] = useState(null);
 
   // New Event Form State
   const [eventName, setEventName] = useState("");
@@ -57,6 +59,7 @@ export default function OrganizerDashboardPage() {
   const [stdPrice, setStdPrice] = useState(800000);
   const [stdInventory, setStdInventory] = useState(800);
   const [creating, setCreating] = useState(false);
+  const [exportingEventId, setExportingEventId] = useState(null);
 
   const fetchAnalyticsAndSettings = async () => {
     try {
@@ -77,6 +80,7 @@ export default function OrganizerDashboardPage() {
       }
     } catch (err) {
       console.error("Failed to load organizer data:", err);
+      toast.error("Không thể tải dữ liệu ban tổ chức");
     } finally {
       setLoading(false);
     }
@@ -89,13 +93,11 @@ export default function OrganizerDashboardPage() {
   const handleSaveBankSettings = async (e) => {
     e.preventDefault();
     setSavingBank(true);
-    setBankSaveMsg(null);
     try {
       await api.post("/organizer/bank-settings", bankSettings);
-      setBankSaveMsg("Đã lưu cấu hình tài khoản ngân hàng & Cổng PayOS thành công!");
-      setTimeout(() => setBankSaveMsg(null), 4000);
+      toast.success("Đã lưu cấu hình tài khoản ngân hàng & Cổng PayOS thành công!");
     } catch (err) {
-      alert("Lỗi lưu tài khoản: " + err.message);
+      toast.error("Lỗi lưu tài khoản: " + (err.response?.data?.message || err.message));
     } finally {
       setSavingBank(false);
     }
@@ -104,7 +106,7 @@ export default function OrganizerDashboardPage() {
   const handleCreateEvent = async (e) => {
     e.preventDefault();
     if (!eventName.trim()) {
-      alert("Vui lòng nhập tên sự kiện");
+      toast.error("Vui lòng nhập tên sự kiện");
       return;
     }
 
@@ -122,15 +124,45 @@ export default function OrganizerDashboardPage() {
           { name: "Khán đài B (Phổ thông)", basePrice: parseFloat(stdPrice), totalQuantity: parseInt(stdInventory, 10), hasSeatAssignment: true },
         ],
       });
-      alert("Tạo sự kiện thực tế mới thành công! Khán giả có thể xem và mua vé ngay bây giờ.");
+      toast.success("Tạo sự kiện mới thành công! Khán giả có thể xem và mua vé ngay.");
       setShowCreateModal(false);
       setEventName("");
       setEventDesc("");
       fetchAnalyticsAndSettings();
     } catch (err) {
-      alert("Lỗi tạo sự kiện: " + err.message);
+      toast.error("Lỗi tạo sự kiện: " + (err.response?.data?.message || err.message));
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleUpdateStatus = async (eventId, newStatus) => {
+    try {
+      await api.patch(`/organizer/events/${eventId}/status`, { salesStatus: newStatus });
+      toast.success(`Đã cập nhật trạng thái sự kiện sang: ${newStatus}`);
+      fetchAnalyticsAndSettings();
+    } catch (err) {
+      toast.error("Lỗi cập nhật trạng thái: " + (err.response?.data?.message || err.message));
+    }
+  };
+
+  const handleExportCSV = async (eventId, evtName) => {
+    setExportingEventId(eventId);
+    try {
+      const res = await api.get(`/organizer/events/${eventId}/attendees-csv`, { responseType: "blob" });
+      const blob = new Blob([res.data], { type: "text/csv;charset=utf-8;" });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.setAttribute("download", `Danh_sach_ve_${eventId}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      link.parentNode.removeChild(link);
+      toast.success(`Đã xuất danh sách người tham dự cho sự kiện ${evtName}`);
+    } catch (err) {
+      toast.error("Không thể xuất file CSV: " + (err.response?.data?.message || err.message));
+    } finally {
+      setExportingEventId(null);
     }
   };
 
@@ -324,11 +356,18 @@ export default function OrganizerDashboardPage() {
                 ) : (
                   events.map((evt) => (
                     <div key={evt.id} className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <h4 className="font-bold text-white text-sm">{evt.name}</h4>
-                        <span className="px-2.5 py-0.5 rounded text-[11px] font-bold bg-indigo-500/20 text-indigo-300">
-                          {evt.sales_status}
-                        </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="font-bold text-white text-sm truncate">{evt.name}</h4>
+                        <select
+                          value={evt.sales_status}
+                          onChange={(e) => handleUpdateStatus(evt.id, e.target.value)}
+                          className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 focus:outline-none cursor-pointer"
+                        >
+                          <option value="GENERAL_SALE" className="bg-slate-900 text-white">MỞ BÁN (GENERAL_SALE)</option>
+                          <option value="PRESALE" className="bg-slate-900 text-white">BÁN SỚM (PRESALE)</option>
+                          <option value="PAUSED" className="bg-slate-900 text-white">TẠM DỪNG (PAUSED)</option>
+                          <option value="SOLD_OUT" className="bg-slate-900 text-white">HẾT VÉ (SOLD_OUT)</option>
+                        </select>
                       </div>
                       <div className="text-xs text-slate-400 flex items-center gap-2">
                         <MapPin className="w-3.5 h-3.5 text-emerald-400" /> {evt.venue_name} • {new Date(evt.start_at).toLocaleDateString("vi-VN")}
@@ -341,6 +380,17 @@ export default function OrganizerDashboardPage() {
                         <div className="text-slate-400 text-right">
                           Đã vào cổng: <strong className="text-emerald-400">{evt.tickets_checked_in}</strong>
                         </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-800/80 flex justify-end">
+                        <button
+                          onClick={() => handleExportCSV(evt.id, evt.name)}
+                          disabled={exportingEventId === evt.id}
+                          className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold flex items-center gap-1.5 border border-slate-700 transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5 text-emerald-400" />
+                          {exportingEventId === evt.id ? "Đang xuất..." : "Xuất Danh Sách Khách (CSV)"}
+                        </button>
                       </div>
                     </div>
                   ))
@@ -493,13 +543,6 @@ export default function OrganizerDashboardPage() {
                 />
               </div>
             </div>
-
-            {bankSaveMsg && (
-              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
-                <Check className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>{bankSaveMsg}</span>
-              </div>
-            )}
 
             <button
               type="submit"

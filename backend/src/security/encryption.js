@@ -1,7 +1,7 @@
 const crypto = require("crypto");
 require("dotenv").config();
 
-const ENCRYPTION_KEY = process.env.PII_ENCRYPTION_KEY || "vietticket_secure_pii_key_32bytes_2026";
+const ENCRYPTION_KEY = process.env.PII_ENCRYPTION_KEY;
 // Ensure key is 32 bytes (256 bits)
 const KEY_BUFFER = crypto.createHash("sha256").update(String(ENCRYPTION_KEY)).digest();
 const ALGORITHM = "aes-256-gcm";

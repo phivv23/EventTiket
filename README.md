@@ -1,4 +1,4 @@
-# 🎟️ VIETTICKET CHAIN (Production-Ready Architecture v1.4)
+# 🎟️ VIETTICKET CHAIN (Pilot Hardening)
 ### Blockchain-Based Smart Event Ticketing, Controlled Resale, Dynamic QR Access, and High-Demand Queue Platform
 
 [![Solidity](https://img.shields.io/badge/Solidity-0.8.24-363636?logo=solidity)](https://soliditylang.org/)
@@ -18,8 +18,8 @@
 1. **Mô hình tài sản 3 tầng:** `Primary Buy (RTB)` $\rightarrow$ `Conversion Window (RTT)` $\rightarrow$ `Attendee Assignment (Final Ticket)`.
 2. **Khống chế giá trần thứ cấp (On-chain Price Cap):** Smart Contract tự động chặn mọi giao dịch bán lại vượt quá **110%** giá gốc.
 3. **Cơ chế Operator Escrow:** Hỗ trợ người dùng thanh toán tiền đồng (VND) mà vẫn tự động kích hoạt chuyển giao quyền sở hữu NFT an toàn.
-4. **Dynamic QR chữ ký số (Signed TOTP):** Mã QR xoay vòng 15 giây/lần với HMAC signature và chống Replay 1 lần.
-5. **Cổng thanh toán VietQR Napas247 & VNPay:** Tự động sinh mã VietQR QuickLink MB Bank, kiểm soát IPN Webhook tự động đối soát và cấp phát RTB on-chain.
+4. **Dynamic QR chữ ký số:** QR xoay vòng, chữ ký bất đối xứng và chống replay; luồng online/offline phải qua acceptance gate trước pilot.
+5. **Thanh toán PayOS:** Pilot chỉ dùng thông tin xác thực sandbox và webhook đã xác minh; không xử lý tiền thật đại trà.
 6. **Bảo mật dữ liệu cá nhân (AES-256-GCM Encryption):** Mã hóa CCCD/SĐT người tham dự ở tầng cơ sở dữ liệu và tự động mask khi hiển thị giao diện.
 7. **Soát vé ngoại tuyến (Offline Gate Check-in & Sync):** Cho phép máy quét cổng tải trước danh mục vé hợp lệ, xác thực khi mất sóng mạng và tự động đồng bộ đối soát khi có mạng trở lại.
 8. **Phòng chờ ảo & Hàng đợi FIFO (Virtual Waiting Room):** Điều tiết hàng nghìn người dùng truy cập mua vé đồng thời bằng Redis Sorted Sets và Token Bucket.
@@ -121,28 +121,23 @@ npm run deploy:amoy   # Deploy lên Polygon Amoy Testnet
 
 ---
 
-## 🧪 5. Kết Quả Kiểm Thử Master E2E Suite (100% Passed)
+## 🧪 5. Trạng thái kiểm thử và phát hành
 
-Chạy lệnh kiểm thử toàn diện toàn bộ 4 phiên:
+> Dự án đang ở giai đoạn **pilot hardening**, chưa được tuyên bố
+> production-ready. File Master E2E từng được mô tả không tồn tại trong repo và
+> không được dùng làm bằng chứng phát hành.
+
+CI kiểm tra backend security tests, frontend build, smart-contract tests,
+dependency audit và cấu hình Docker. E2E sandbox, chaos, concurrency,
+backup/restore và kiểm thử thiết bị tại cổng vẫn là acceptance gate bắt buộc.
+
 ```bash
-cd backend
-node ../scratch/verify_all_sessions_master.js
+npm ci
+node --test backend/test/*.test.js
+npm --prefix frontend run build
+npm --prefix contracts test
+docker compose --env-file .env.pilot -f docker-compose.prod.yml config
 ```
-Kết quả:
-```text
-================================================================================
-    VIETTICKET CHAIN - MASTER END-TO-END PRODUCTION VERIFICATION (SESSIONS 1-4) 
-================================================================================
 
- [1/7] Testing PII AES-256-GCM Encryption & Masking (Session 1)... -> PASS
- [2/7] Testing VietQR Dynamic Banking & Webhook IPN (Session 1)... -> PASS
- [3/7] Testing 3-Tier Lifecycle: RTB Burn -> RTT Mint -> Final Ticket... -> PASS
- [4/7] Testing Offline Gate Catalog & Batch Reconciliation (Session 2)... -> PASS
- [5/7] Testing Virtual Waiting Room FIFO Queue & Token Bucket (Session 3)... -> PASS
- [6/7] Testing EIP-1559 Dynamic Gas Estimator (Session 3)... -> PASS
- [7/7] Testing Email Notification & Winston Logging (Session 4)... -> PASS
-
-================================================================================
-  🏆 ALL SESSIONS (1, 2, 3, 4) VERIFIED & PRODUCTION READY 100%!               
-================================================================================
-```
+Xem [Pilot runbook](docs/PILOT_RUNBOOK.md) và
+[quy trình backup/restore](docs/BACKUP_RESTORE.md) trước khi triển khai.

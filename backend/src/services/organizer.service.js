@@ -1,4 +1,5 @@
 const pool = require("../config/database");
+const { encryptSecret } = require("../security/secretEncryption");
 const { v4: uuidv4 } = require("uuid");
 const logger = require("../utils/logger");
 
@@ -138,9 +139,10 @@ class OrganizerService {
       bankId: rows[0].bank_id,
       accountNumber: rows[0].account_number,
       accountHolderName: rows[0].account_holder_name,
-      payosClientId: rows[0].payos_client_id || "",
-      payosApiKey: rows[0].payos_api_key || "",
-      payosChecksumKey: rows[0].payos_checksum_key || "",
+      payosConfigured: Boolean(rows[0].payos_client_id && rows[0].payos_api_key && rows[0].payos_checksum_key),
+      payosClientId: "",
+      payosApiKey: "",
+      payosChecksumKey: "",
     };
   }
 
@@ -158,7 +160,10 @@ class OrganizerService {
          payos_client_id = VALUES(payos_client_id),
          payos_api_key = VALUES(payos_api_key),
          payos_checksum_key = VALUES(payos_checksum_key)`,
-      [organizerUserId, bankId || "MB", accountNumber, accountHolderName, payosClientId || null, payosApiKey || null, payosChecksumKey || null]
+      [organizerUserId, bankId || "MB", accountNumber, accountHolderName,
+       payosClientId ? encryptSecret(payosClientId, "payment") : null,
+       payosApiKey ? encryptSecret(payosApiKey, "payment") : null,
+       payosChecksumKey ? encryptSecret(payosChecksumKey, "payment") : null]
     );
 
     logger.info(`[OrganizerService] Updated bank/PayOS settings for organizer ${organizerUserId}: ${bankId} - ${accountNumber}`);
@@ -178,25 +183,52 @@ class OrganizerService {
    * Get High-Level Analytics for Organizer & Admin Dashboard
    */
   async getDashboardAnalytics(userId, userRole) {
-    // 1. Revenue Metrics
+    const isAdmin = userRole === "ADMIN";
+
+    // Build organizer filter clause
+    const eventFilter = isAdmin ? "" : "AND e.organizer_id = ?";
+    const eventParams = isAdmin ? [] : [userId];
+
+    // 1. Revenue Metrics (scoped to organizer's events)
     const [primaryRevenue] = await pool.query(
-      "SELECT COALESCE(SUM(amount), 0) as total FROM payments WHERE status = 'SUCCESS'"
+      `SELECT COALESCE(SUM(p.amount), 0) as total
+       FROM payments p
+       JOIN orders o ON p.order_id = o.id
+       JOIN events e ON o.event_id = e.id
+       WHERE p.status = 'SUCCESS' ${eventFilter}`,
+      eventParams
     );
 
     const [secondaryStats] = await pool.query(
-      `SELECT COALESCE(SUM(listing_price), 0) as total_volume,
-              COALESCE(SUM(fee_amount), 0) as total_fees,
+      `SELECT COALESCE(SUM(l.listing_price), 0) as total_volume,
+              COALESCE(SUM(l.fee_amount), 0) as total_fees,
               COUNT(*) as total_sales
-       FROM listings WHERE status = 'SOLD'`
+       FROM listings l
+       JOIN rtts r ON l.asset_id = r.id
+       JOIN events e ON r.event_id = e.id
+       WHERE l.status = 'SOLD' ${eventFilter}`,
+      eventParams
     );
 
-    // 2. Ticket Lifecycle Funnel
-    const [rtbCount] = await pool.query("SELECT COUNT(*) as count FROM rtbs");
-    const [rttCount] = await pool.query("SELECT COUNT(*) as count FROM rtts");
-    const [finalTicketCount] = await pool.query("SELECT COUNT(*) as count FROM tickets");
-    const [usedTicketCount] = await pool.query("SELECT COUNT(*) as count FROM tickets WHERE status = 'USED'");
+    // 2. Ticket Lifecycle Funnel (scoped)
+    const [rtbCount] = await pool.query(
+      `SELECT COUNT(*) as count FROM rtbs rb JOIN orders o ON rb.order_id = o.id JOIN events e ON o.event_id = e.id WHERE 1=1 ${eventFilter}`,
+      eventParams
+    );
+    const [rttCount] = await pool.query(
+      `SELECT COUNT(*) as count FROM rtts r JOIN events e ON r.event_id = e.id WHERE 1=1 ${eventFilter}`,
+      eventParams
+    );
+    const [finalTicketCount] = await pool.query(
+      `SELECT COUNT(*) as count FROM tickets t JOIN events e ON t.event_id = e.id WHERE 1=1 ${eventFilter}`,
+      eventParams
+    );
+    const [usedTicketCount] = await pool.query(
+      `SELECT COUNT(*) as count FROM tickets t JOIN events e ON t.event_id = e.id WHERE t.status = 'USED' ${eventFilter}`,
+      eventParams
+    );
 
-    // 3. Event Breakdown
+    // 3. Event Breakdown (scoped)
     const [eventBreakdown] = await pool.query(
       `SELECT e.id, e.name, e.banner_url, e.start_at, e.sales_status,
               v.name as venue_name, v.total_capacity,
@@ -205,24 +237,23 @@ class OrganizerService {
        FROM events e
        LEFT JOIN venues v ON e.venue_id = v.id
        LEFT JOIN tickets t ON e.id = t.event_id
+       WHERE 1=1 ${eventFilter}
        GROUP BY e.id, e.name, e.banner_url, e.start_at, e.sales_status, v.name, v.total_capacity
-       ORDER BY e.start_at ASC`
+       ORDER BY e.start_at ASC`,
+      eventParams
     );
 
-    // 4. Real-time Blockchain Transactions Audit Trail
-    const [recentBlockchainTxs] = await pool.query(
-      `SELECT bt.*
-       FROM blockchain_transactions bt
-       ORDER BY bt.created_at DESC
-       LIMIT 15`
-    );
+    // 4. Real-time Blockchain Transactions Audit Trail (scoped via entity references)
+    const [recentBlockchainTxs] = isAdmin
+      ? await pool.query(`SELECT bt.* FROM blockchain_transactions bt ORDER BY bt.created_at DESC LIMIT 15`)
+      : [[]];
 
     // 5. Recent Outbox Sync Status
-    const [outboxStats] = await pool.query(
+    const [outboxStats] = isAdmin ? await pool.query(
       `SELECT status, COUNT(*) as count
        FROM outbox_events
        GROUP BY status`
-    );
+    ) : [[]];
 
     // Estimate Organizer Royalties (~2.5% of secondary volume)
     const secondaryVolume = Number(secondaryStats[0]?.total_volume || 0);
@@ -248,6 +279,79 @@ class OrganizerService {
       events: eventBreakdown,
       blockchainTxs: recentBlockchainTxs,
       outboxStats,
+    };
+  }
+
+  /**
+   * Update Event Sales Status (e.g. GENERAL_SALE, PRESALE, PAUSED, SOLD_OUT)
+   */
+  async updateEventSalesStatus(organizerUserId, eventId, salesStatus) {
+    const validStatuses = ["PRESALE", "GENERAL_SALE", "PAUSED", "SOLD_OUT", "ENDED"];
+    if (!validStatuses.includes(salesStatus)) {
+      throw new Error(`Invalid status. Must be one of: ${validStatuses.join(", ")}`);
+    }
+
+    const [events] = await pool.query(
+      "SELECT * FROM events WHERE id = ? AND organizer_id = ?",
+      [eventId, organizerUserId]
+    );
+    if (events.length === 0) {
+      throw new Error("Event not found or unauthorized");
+    }
+
+    await pool.query("UPDATE events SET sales_status = ?, updated_at = NOW() WHERE id = ?", [salesStatus, eventId]);
+    return { eventId, salesStatus, message: `Event status updated to ${salesStatus}` };
+  }
+
+  /**
+   * Get Attendees for Event and format as CSV
+   */
+  async getEventAttendeesCSV(organizerUserId, eventId) {
+    const { decryptPII } = require("../security/encryption");
+    const [events] = await pool.query("SELECT name, organizer_id FROM events WHERE id = ?", [eventId]);
+    if (events.length === 0) throw new Error("Event not found");
+
+    // Verify organizer ownership
+    if (events[0].organizer_id !== organizerUserId) {
+      throw new Error("Unauthorized: you do not own this event");
+    }
+
+    const [tickets] = await pool.query(
+      `SELECT t.id as ticket_id, t.ticket_code, t.attendee_name, t.attendee_id_card, t.status,
+              t.issued_at, t.used_at, u.email as buyer_email, tc.name as category_name
+       FROM tickets t
+       JOIN users u ON t.owner_user_id = u.id
+       LEFT JOIN rtts r ON t.rtt_id = r.id
+       LEFT JOIN ticket_categories tc ON r.category_id = tc.id
+       WHERE t.event_id = ?
+       ORDER BY t.issued_at DESC`,
+      [eventId]
+    );
+
+    // Build CSV content
+    const headers = ["Mã Vé", "Họ và Tên", "Số CCCD", "Hạng Vé", "Email Đặt Mua", "Trạng Thái", "Ngày Phát Hành", "Thời Gian Check-in"];
+    const rows = tickets.map((t) => {
+      const decryptedCard = decryptPII(t.attendee_id_card);
+      const issuedDate = t.issued_at ? new Date(t.issued_at).toLocaleString("vi-VN") : "";
+      const usedDate = t.used_at ? new Date(t.used_at).toLocaleString("vi-VN") : "Chưa vào cổng";
+      return [
+        `"${t.ticket_code}"`,
+        `"${t.attendee_name || ""}"`,
+        `"${decryptedCard || ""}"`,
+        `"${t.category_name || "VIP"}"`,
+        `"${t.buyer_email || ""}"`,
+        `"${t.status}"`,
+        `"${issuedDate}"`,
+        `"${usedDate}"`,
+      ].join(",");
+    });
+
+    const csvContent = "\uFEFF" + [headers.join(","), ...rows].join("\r\n"); // UTF-8 BOM for Excel support
+    return {
+      eventName: events[0].name,
+      filename: `attendees_${eventId}_${Date.now()}.csv`,
+      csvContent,
+      count: tickets.length,
     };
   }
 }

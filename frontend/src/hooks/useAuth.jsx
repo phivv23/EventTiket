@@ -30,6 +30,9 @@ export function AuthProvider({ children }) {
   const login = async (email, password) => {
     const res = await api.post("/auth/login", { email, password });
     localStorage.setItem("vietticket_token", res.data.token);
+    if (res.data.refreshToken) {
+      localStorage.setItem("vietticket_refresh_token", res.data.refreshToken);
+    }
     localStorage.setItem("vietticket_user", JSON.stringify(res.data.user));
     setUser(res.data.user);
     return res.data.user;
@@ -38,6 +41,9 @@ export function AuthProvider({ children }) {
   const register = async ({ email, password, fullName, phone, role = "CUSTOMER" }) => {
     const res = await api.post("/auth/register", { email, password, fullName, phone, role });
     localStorage.setItem("vietticket_token", res.data.token);
+    if (res.data.refreshToken) {
+      localStorage.setItem("vietticket_refresh_token", res.data.refreshToken);
+    }
     localStorage.setItem("vietticket_user", JSON.stringify(res.data.user));
     setUser(res.data.user);
     return res.data.user;
@@ -45,6 +51,7 @@ export function AuthProvider({ children }) {
 
   const logout = () => {
     localStorage.removeItem("vietticket_token");
+    localStorage.removeItem("vietticket_refresh_token");
     localStorage.removeItem("vietticket_user");
     setUser(null);
   };

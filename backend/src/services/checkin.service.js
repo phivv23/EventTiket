@@ -1,9 +1,25 @@
 const { v4: uuidv4 } = require("uuid");
 const pool = require("../config/database");
-const { verifyDynamicQRPayload } = require("../qr/qr.generator");
+const { verifyDynamicQRPayload, signOfflineCatalog } = require("../qr/qr.generator");
 const { blockchainQueue } = require("../queue/blockchain.queue");
 
 class CheckinService {
+  async assertGateAccess(userId, eventId, gateId, deviceId = null) {
+    const [users] = await pool.query("SELECT role FROM users WHERE id = ? AND status = 'ACTIVE'", [userId]);
+    if (!users.length) throw new Error("Staff account is inactive");
+    if (users[0].role === "ADMIN") return;
+    if (users[0].role === "ORGANIZER") {
+      const [events] = await pool.query("SELECT id FROM events WHERE id = ? AND organizer_id = ?", [eventId, userId]);
+      if (events.length) return;
+    }
+    const [assignments] = await pool.query(
+      `SELECT id FROM staff_gate_assignments WHERE staff_id = ? AND event_id = ? AND gate_id = ?
+       AND active = 1 AND (device_id IS NULL OR device_id = ?) LIMIT 1`,
+      [userId, eventId, gateId, deviceId]
+    );
+    if (!assignments.length) throw new Error("Staff is not assigned to this event gate/device");
+  }
+
   /**
    * Gate Staff Scan & Verify Dynamic QR
    */
@@ -18,7 +34,10 @@ class CheckinService {
     // 1. Verify cryptographic HMAC signature & Nonce replay
     const verification = await verifyDynamicQRPayload(parsedPayload);
     if (!verification.valid) {
-      // Record failed checkin attempt
+      await pool.query(
+        "INSERT INTO audit_logs (id, user_id, action, ip_address, details) VALUES (UUID(), ?, 'CHECKIN_REJECTED', '', ?)",
+        [staffUserId, JSON.stringify({ gateId, reason: verification.reason })]
+      );
       return {
         success: false,
         result: "REJECTED",
@@ -26,7 +45,8 @@ class CheckinService {
       };
     }
 
-    const { ticketId } = verification;
+    const { ticketId, eventId } = verification;
+    await this.assertGateAccess(staffUserId, eventId, gateId);
     const connection = await pool.getConnection();
     try {
       await connection.beginTransaction();
@@ -81,14 +101,19 @@ class CheckinService {
         [checkinId, ticketId, ticket.event_id, gateId, staffUserId]
       );
 
-      // 6. Queue On-chain Mark Used
-      await blockchainQueue.add("MARK_TICKET_USED", {
-        type: "MARK_TICKET_USED",
-        payload: {
+      // 6. Transactional Outbox event (Outbox poller will dispatch to BullMQ)
+      await connection.query(
+        `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status)
+         VALUES (UUID(), 'TICKET', ?, 'MARK_TICKET_USED', ?, 'PENDING')`,
+        [
           ticketId,
-          ticketHash: ticket.ticket_hash,
-        },
-      });
+          JSON.stringify({
+            ticketId,
+            ticketHash: ticket.ticket_hash,
+            gateId,
+          }),
+        ]
+      );
 
       await connection.commit();
 
@@ -151,7 +176,8 @@ class CheckinService {
   /**
    * Export Encrypted Offline Catalog for Handheld Devices
    */
-  async getEventOfflineCatalog(eventId) {
+  async getEventOfflineCatalog(staffUserId, eventId, gateId, deviceId) {
+    await this.assertGateAccess(staffUserId, eventId, gateId, deviceId);
     const [tickets] = await pool.query(
       `SELECT t.id, t.ticket_code, t.ticket_hash, t.attendee_name, t.status, e.name as event_name
        FROM tickets t
@@ -160,23 +186,26 @@ class CheckinService {
       [eventId]
     );
 
-    return {
+    return signOfflineCatalog({
       eventId,
+      gateId,
+      deviceId,
+      revision: cryptoRevision(tickets),
       exportedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString(),
       ticketCount: tickets.length,
       tickets: tickets.map((t) => ({
         id: t.id,
         code: t.ticket_code,
         hash: t.ticket_hash,
-        name: t.attendee_name,
       })),
-    };
+    });
   }
 
   /**
    * Batch Sync Offline Check-ins from Gate Staff
    */
-  async syncOfflineCheckins(staffUserId, { scans = [] }) {
+  async syncOfflineCheckins(staffUserId, { scans = [], deviceId, catalogRevision }) {
     if (!Array.isArray(scans) || scans.length === 0) {
       return { totalReceived: 0, processedSuccess: 0, alreadyUsed: 0, rejected: 0 };
     }
@@ -186,8 +215,8 @@ class CheckinService {
     let rejected = 0;
 
     for (const scan of scans) {
-      const { ticketId, gateId = "GATE-OFFLINE", scannedAt, result, reason } = scan;
-      if (!ticketId) {
+      const { scanId, ticketId, eventId, gateId = "GATE-OFFLINE", scannedAt, qrPayload } = scan;
+      if (!scanId || !ticketId || !eventId || !deviceId || !catalogRevision) {
         rejected++;
         continue;
       }
@@ -195,6 +224,27 @@ class CheckinService {
       const connection = await pool.getConnection();
       try {
         await connection.beginTransaction();
+
+        const [duplicates] = await connection.query("SELECT result FROM offline_scan_receipts WHERE scan_id = ?", [scanId]);
+        if (duplicates.length) {
+          await connection.commit();
+          if (duplicates[0].result === "SUCCESS") processedSuccess++; else if (duplicates[0].result === "CONFLICT") alreadyUsed++; else rejected++;
+          continue;
+        }
+
+        await this.assertGateAccess(staffUserId, eventId, gateId, deviceId);
+        let parsedOfflinePayload;
+        try { parsedOfflinePayload = typeof qrPayload === "string" ? JSON.parse(qrPayload) : qrPayload; } catch { parsedOfflinePayload = null; }
+        const verification = await verifyDynamicQRPayload(parsedOfflinePayload, { consumeNonce: false, allowExpired: true });
+        if (!verification.valid || verification.ticketId !== ticketId || verification.eventId !== eventId) {
+          await connection.query(
+            "INSERT INTO offline_scan_receipts (scan_id, device_id, ticket_id, event_id, gate_id, result, scanned_at) VALUES (?, ?, ?, ?, ?, 'REJECTED', ?)",
+            [scanId, deviceId, ticketId, eventId, gateId, scannedAt]
+          );
+          rejected++;
+          await connection.commit();
+          continue;
+        }
 
         const [tickets] = await connection.query(
           "SELECT * FROM tickets WHERE id = ? FOR UPDATE",
@@ -211,6 +261,10 @@ class CheckinService {
 
         if (ticket.status === "USED") {
           alreadyUsed++;
+          await connection.query(
+            "INSERT INTO offline_scan_receipts (scan_id, device_id, ticket_id, event_id, gate_id, result, scanned_at) VALUES (?, ?, ?, ?, ?, 'CONFLICT', ?)",
+            [scanId, deviceId, ticketId, eventId, gateId, scannedAt]
+          );
           // Record conflict scan
           await connection.query(
             `INSERT INTO checkins (id, ticket_id, event_id, gate_id, staff_id, is_offline_sync, result, reason, scanned_at)
@@ -232,16 +286,25 @@ class CheckinService {
             [checkinId, ticketId, ticket.event_id, gateId, staffUserId, scannedAt ? new Date(scannedAt) : new Date()]
           );
 
-          // Queue On-chain Mark Used
-          await blockchainQueue.add("MARK_TICKET_USED", {
-            type: "MARK_TICKET_USED",
-            payload: {
+          // Transactional Outbox event (Outbox poller will dispatch to BullMQ)
+          await connection.query(
+            `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status)
+             VALUES (UUID(), 'TICKET', ?, 'MARK_TICKET_USED', ?, 'PENDING')`,
+            [
               ticketId,
-              ticketHash: ticket.ticket_hash,
-            },
-          });
+              JSON.stringify({
+                ticketId,
+                ticketHash: ticket.ticket_hash,
+                gateId,
+              }),
+            ]
+          );
 
           processedSuccess++;
+          await connection.query(
+            "INSERT INTO offline_scan_receipts (scan_id, device_id, ticket_id, event_id, gate_id, result, scanned_at) VALUES (?, ?, ?, ?, ?, 'SUCCESS', ?)",
+            [scanId, deviceId, ticketId, eventId, gateId, scannedAt]
+          );
         }
 
         await connection.commit();
@@ -260,6 +323,10 @@ class CheckinService {
       rejected,
     };
   }
+}
+
+function cryptoRevision(tickets) {
+  return require("crypto").createHash("sha256").update(tickets.map((t) => `${t.id}:${t.ticket_hash}`).join("|")).digest("hex");
 }
 
 module.exports = new CheckinService();

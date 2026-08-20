@@ -10,7 +10,10 @@ class TicketService {
   /**
    * Primary Purchase: Buy RTB
    */
-  async purchaseRTB(userId, { eventId, categoryId, quantity = 1, paymentMethod = "MOCK_BANK" }) {
+  async purchaseRTB(userId, { eventId, categoryId, quantity = 1, paymentMethod = "MOCK_BANK", seatId, lockToken }) {
+    const { validateRuntimeConfig } = require("../config/runtime");
+    const runtime = validateRuntimeConfig(process.env);
+    if (paymentMethod === "MOCK_BANK" && !runtime.allowMocks) throw new Error("Mock payments are disabled in pilot mode");
     const connection = await pool.getConnection();
     try {
       await connection.beginTransaction();
@@ -23,16 +26,52 @@ class TicketService {
       if (categories.length === 0) throw new Error("Ticket category not found");
       const category = categories[0];
 
+      const [saleWindows] = await connection.query(
+        `SELECT sp.id FROM sales_phases sp JOIN events e ON e.id = sp.event_id
+         WHERE sp.event_id = ? AND sp.status = 'ACTIVE' AND NOW() BETWEEN sp.starts_at AND sp.ends_at
+         AND e.sales_status IN ('PRESALE','GENERAL_SALE') AND e.event_status IN ('SCHEDULED','LIVE') LIMIT 1`,
+        [eventId]
+      );
+      if (!saleWindows.length) throw new Error("Ticket sales are not active for this event");
+
+      if (seatId) {
+        const redis = require("../config/redis");
+        const currentLock = await redis.get(`seat:${eventId}:${seatId}`);
+        if (!lockToken || currentLock !== lockToken) throw new Error("Seat lock is missing, expired or owned by another checkout");
+        const [seats] = await connection.query(
+          `SELECT s.id FROM seats s JOIN sections sec ON sec.id = s.section_id
+           JOIN events e ON e.venue_id = sec.venue_id WHERE s.id = ? AND e.id = ? FOR UPDATE`,
+          [seatId, eventId]
+        );
+        if (!seats.length) throw new Error("Seat does not belong to this event");
+        const [reserved] = await connection.query(
+          `SELECT oi.id FROM order_items oi JOIN orders o ON o.id = oi.order_id
+           WHERE oi.seat_id = ? AND o.status IN ('PENDING','PAID') LIMIT 1 FOR UPDATE`,
+          [seatId]
+        );
+        if (reserved.length) throw new Error("Seat is already reserved or sold");
+      }
+
       if (category.available_inventory < quantity) {
         throw new Error("Not enough inventory available");
       }
 
       // Check user & household purchase quota (Max 4 tickets per event)
       const [existingUserPurchases] = await connection.query(
-        `SELECT COUNT(*) as count FROM orders o
+        `SELECT COALESCE(SUM(oi.quantity), 0) as count FROM orders o
          JOIN order_items oi ON o.id = oi.order_id
-         WHERE o.user_id = ? AND o.event_id = ? AND o.status IN ('PAID', 'PENDING')`,
-        [userId, eventId]
+         WHERE o.event_id = ? AND o.status IN ('PAID', 'PENDING') AND o.user_id IN (
+           SELECT member_id FROM (
+             SELECT ? AS member_id
+             UNION SELECT h.head_user_id FROM households h
+               LEFT JOIN household_members hm ON hm.household_id = h.id
+               WHERE h.head_user_id = ? OR hm.user_id = ?
+             UNION SELECT hm2.user_id FROM household_members hm2 JOIN households h2 ON h2.id = hm2.household_id
+               LEFT JOIN household_members selfhm ON selfhm.household_id = h2.id
+               WHERE h2.head_user_id = ? OR selfhm.user_id = ?
+           ) household_users
+         )`,
+        [eventId, userId, userId, userId, userId, userId]
       );
       const userTotal = (existingUserPurchases[0]?.count || 0) + quantity;
       if (userTotal > (category.max_per_user || 4)) {
@@ -46,7 +85,7 @@ class TicketService {
 
       // 3. Create Order
       const orderId = "ord-" + uuidv4().slice(0, 8);
-      const orderCode = "VTK-" + Math.floor(100000 + Math.random() * 900000);
+      const orderCode = `VTK-${Date.now()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
       const totalAmount = category.base_price * quantity;
       const initialStatus = paymentMethod === "MOCK_BANK" ? "PAID" : "PENDING";
 
@@ -59,9 +98,9 @@ class TicketService {
       // 4. Create Order Item & Payment record
       const orderItemId = "oit-" + uuidv4().slice(0, 8);
       await connection.query(
-        `INSERT INTO order_items (id, order_id, category_id, unit_price, quantity, subtotal)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-        [orderItemId, orderId, categoryId, category.base_price, quantity, totalAmount]
+        `INSERT INTO order_items (id, order_id, category_id, seat_id, unit_price, quantity, subtotal)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [orderItemId, orderId, categoryId, seatId || null, category.base_price, quantity, totalAmount]
       );
 
       await connection.query(
@@ -108,22 +147,12 @@ class TicketService {
             ]
           );
 
-          // Enqueue BullMQ job
-          await blockchainQueue.add("MINT_RTB", {
-            type: "MINT_RTB",
-            payload: {
-              rtbId,
-              toAddress: userWalletAddress,
-              eventId,
-              categoryId,
-              originalPrice: category.base_price,
-              expiresAt,
-            },
-          });
+          // Outbox poller will dispatch this to BullMQ (no direct queue push to avoid duplicates)
         }
       }
 
       await connection.commit();
+      if (seatId) await require("../config/redis").set(`seat:${eventId}:${seatId}`, `ORDER:${orderId}`, "EX", 900);
 
       return {
         orderId,
@@ -162,23 +191,32 @@ class TicketService {
         throw new Error("Unauthorized: You do not own this RTB");
       }
 
-      if (rtb.status !== "MINTED" && rtb.status !== "DRAFT") {
+      if (rtb.status !== "MINTED" || !rtb.token_id) {
         throw new Error(`Cannot convert RTB with status: ${rtb.status}`);
       }
 
-      // Mark RTB as BURNED / CONVERTED
-      await connection.query("UPDATE rtbs SET status = 'BURNED' WHERE id = ?", [rtbId]);
+      // Ownership remains unchanged until the on-chain conversion is confirmed.
+      await connection.query("UPDATE rtbs SET status = 'CONVERSION_PENDING' WHERE id = ?", [rtbId]);
 
       // Mint RTT in DB (preserve token_id from RTB if available)
       const rttId = "rtt-" + uuidv4().slice(0, 8);
       await connection.query(
         `INSERT INTO rtts (id, rtb_id, event_id, category_id, token_id, owner_wallet, status, converted_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'MINTED', NOW())`,
+         VALUES (?, ?, ?, ?, ?, ?, 'PENDING_CHAIN', NOW())`,
         [rttId, rtbId, rtb.event_id, rtb.category_id, rtb.token_id || null, rtb.owner_wallet]
       );
 
+      // Outbox Event & BullMQ Job
+      await connection.query(
+        `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status)
+         VALUES (UUID(), 'RTT', ?, 'CONVERT_RTB_TO_RTT', ?, 'PENDING')`,
+        [rttId, JSON.stringify({ rtbId, rttId, rtbTokenId: rtb.token_id || 1 })]
+      );
+
+      // Outbox poller will dispatch this to BullMQ
+
       await connection.commit();
-      return { rttId, rtbId, status: "MINTED" };
+      return { rttId, rtbId, status: "PENDING_CHAIN" };
     } catch (err) {
       await connection.rollback();
       throw err;
@@ -390,27 +428,29 @@ class TicketService {
         throw new Error("P2P ticket transfer is disabled for this event");
       }
 
-      // Transfer ownership
-      await connection.query("UPDATE rtts SET owner_wallet = ? WHERE id = ?", [recipientWalletAddress, rttId]);
+      // Stage ownership; worker finalizes only after the on-chain receipt is confirmed.
+      await connection.query("UPDATE rtts SET pending_owner_wallet = ?, status = 'TRANSFER_PENDING' WHERE id = ?", [recipientWalletAddress, rttId]);
 
       // Record transfer log
       const transferId = "trf-" + uuidv4().slice(0, 8);
-      const txHash = "0xp2p_transfer_" + Date.now();
+      const txHash = null;
       await connection.query(
         `INSERT INTO transfers (id, asset_type, asset_id, from_user_id, to_user_id, transfer_type, fee_amount, tx_hash)
          VALUES (?, 'RTT', ?, ?, ?, 'P2P_GIFT', 0, ?)`,
         [transferId, rttId, fromUserId, recipientUserId, txHash]
       );
 
-      // Record to blockchain_transactions
+      // Outbox event & BullMQ Job
       await connection.query(
-        `INSERT INTO blockchain_transactions (id, tx_hash, action_type, entity_type, entity_id, chain_id, status, gas_used, confirmed_at)
-         VALUES (UUID(), ?, 'P2P_TRANSFER', 'RTT', ?, 31337, 'CONFIRMED', 65000, NOW())`,
-        [txHash, rttId]
+        `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status)
+         VALUES (UUID(), 'RTT', ?, 'TRANSFER_RTT', ?, 'PENDING')`,
+        [rttId, JSON.stringify({ rttId, fromAddress: fromWalletAddress, toAddress: recipientWalletAddress, tokenId: rtt.token_id || 1 })]
       );
 
+      // Outbox poller will dispatch this to BullMQ
+
       await connection.commit();
-      return { success: true, transferId, rttId, newOwner: recipientWalletAddress, txHash };
+      return { success: true, transferId, rttId, pendingOwner: recipientWalletAddress, status: "PENDING_CHAIN" };
     } catch (err) {
       await connection.rollback();
       throw err;
@@ -434,7 +474,7 @@ class TicketService {
       throw new Error(`Ticket is not active (status: ${ticket.status})`);
     }
 
-    return await generateDynamicQRPayload(ticket.id, ticket.ticket_code);
+    return await generateDynamicQRPayload(ticket.id, ticket.ticket_code, ticket.event_id);
   }
 }
 

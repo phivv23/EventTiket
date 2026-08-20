@@ -3,6 +3,7 @@ const { v4: uuidv4 } = require("uuid");
 const pool = require("../config/database");
 const { blockchainQueue } = require("../queue/blockchain.queue");
 const emailService = require("./email.service");
+const { validatePaymentAgainstOrder } = require("./paymentValidation");
 require("dotenv").config();
 
 class PaymentService {
@@ -128,7 +129,7 @@ class PaymentService {
   /**
    * Process incoming Webhook / IPN from Payment Gateway
    */
-  async processPaymentWebhook({ orderCode, transactionId, amount, paymentMethod = "VIETQR", signature, rawPayload }) {
+  async processPaymentWebhook({ orderCode, transactionId, amount, currency = "VND", status = "PAID", paymentMethod = "VIETQR", signature, rawPayload }) {
     const connection = await pool.getConnection();
     try {
       await connection.beginTransaction();
@@ -147,8 +148,25 @@ class PaymentService {
         throw new Error(`Order with code ${orderCode} not found`);
       }
       const order = orders[0];
+      if (!order.wallet_address) throw new Error("Order owner wallet is unavailable");
+
+      validatePaymentAgainstOrder(order, { orderCode, transactionId, amount, currency, status });
+
+      const idempotencyKey = `${paymentMethod}:${transactionId}`;
+      const [existingLogs] = await connection.query("SELECT processed FROM webhook_logs WHERE idempotency_key = ?", [idempotencyKey]);
+      if (existingLogs.length && existingLogs[0].processed) {
+        await connection.commit();
+        return { success: true, idempotent: true, orderId: order.id, orderCode: order.order_code, status: order.status };
+      }
+      if (!existingLogs.length) {
+        await connection.query(
+          "INSERT INTO webhook_logs (id, gateway, event_type, payload, processed, idempotency_key) VALUES (UUID(), ?, 'PAYMENT_SUCCESS', ?, 0, ?)",
+          [paymentMethod, JSON.stringify(rawPayload || {}), idempotencyKey]
+        );
+      }
 
       if (order.status === "PAID") {
+        await connection.query("UPDATE webhook_logs SET processed = 1 WHERE idempotency_key = ?", [idempotencyKey]);
         await connection.commit();
         return { success: true, message: "Order was already processed successfully" };
       }
@@ -168,22 +186,27 @@ class PaymentService {
       const [rtbs] = await connection.query("SELECT * FROM rtbs WHERE order_id = ?", [order.id]);
       let rtbId = null;
 
-      if (rtbs.length > 0) {
-        rtbId = rtbs[0].id;
-        // Enqueue BullMQ minting job
-        await blockchainQueue.add("MINT_RTB", {
-          type: "MINT_RTB",
-          payload: {
-            rtbId: rtbs[0].id,
-            toAddress: order.wallet_address || "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
-            eventId: order.event_id,
-            categoryId: rtbs[0].category_id,
-            originalPrice: rtbs[0].original_price,
-            expiresAt: rtbs[0].expires_at,
-          },
-        });
+      for (const rtb of rtbs) {
+        rtbId = rtb.id;
+        // Transactional Outbox event (Outbox poller will dispatch to BullMQ)
+        await connection.query(
+          `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status)
+           VALUES (UUID(), 'RTB', ?, 'MINT_RTB', ?, 'PENDING')`,
+          [
+            rtb.id,
+            JSON.stringify({
+              rtbId: rtb.id,
+              toAddress: order.wallet_address,
+              eventId: order.event_id,
+              categoryId: rtb.category_id,
+              originalPrice: rtb.original_price,
+              expiresAt: rtb.expires_at,
+            }),
+          ]
+        );
       }
 
+      await connection.query("UPDATE webhook_logs SET processed = 1 WHERE idempotency_key = ?", [idempotencyKey]);
       await connection.commit();
 
       // 4. Send Confirmation Email asynchronously

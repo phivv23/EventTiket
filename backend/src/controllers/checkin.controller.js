@@ -31,17 +31,23 @@ class CheckinController {
 
   async getOfflineCatalog(req, res, next) {
     try {
-      const data = await checkinService.getEventOfflineCatalog(req.params.eventId);
+      if (!req.query.gateId || !req.query.deviceId) return res.status(400).json({ success: false, message: "gateId and deviceId are required" });
+      const data = await checkinService.getEventOfflineCatalog(req.user.userId, req.params.eventId, req.query.gateId, req.query.deviceId);
       res.json({ success: true, data });
     } catch (err) {
       next(err);
     }
   }
 
+  async getPublicKey(req, res) {
+    const { getPublicKeyInfo } = require("../qr/qr.generator");
+    res.json({ success: true, data: getPublicKeyInfo() });
+  }
+
   async syncOffline(req, res, next) {
     try {
-      const { scans } = req.body;
-      const data = await checkinService.syncOfflineCheckins(req.user.userId, { scans });
+      const { scans, deviceId, catalogRevision } = req.body;
+      const data = await checkinService.syncOfflineCheckins(req.user.userId, { scans, deviceId, catalogRevision });
       res.json({ success: true, data });
     } catch (err) {
       next(err);

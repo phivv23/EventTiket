@@ -1,9 +1,10 @@
 const jwt = require("jsonwebtoken");
+const pool = require("../config/database");
 require("dotenv").config();
 
-const JWT_SECRET = process.env.JWT_SECRET || "super_secret_jwt_key_change_in_production_998877";
+const JWT_SECRET = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET;
 
-function authenticate(req, res, next) {
+async function authenticate(req, res, next) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     return res.status(401).json({ success: false, message: "Authentication required" });
@@ -12,7 +13,11 @@ function authenticate(req, res, next) {
   const token = authHeader.split(" ")[1];
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
-    req.user = decoded;
+    const [users] = await pool.query("SELECT status, role FROM users WHERE id = ? LIMIT 1", [decoded.userId]);
+    if (!users.length || users[0].status !== "ACTIVE") {
+      return res.status(401).json({ success: false, message: "Account is inactive or unavailable" });
+    }
+    req.user = { ...decoded, role: users[0].role };
     next();
   } catch (err) {
     return res.status(401).json({ success: false, message: "Invalid or expired token" });

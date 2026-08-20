@@ -1,6 +1,8 @@
 const { PayOS } = require("@payos/node");
 const pool = require("../config/database");
 const logger = require("../utils/logger");
+const { validateRuntimeConfig } = require("../config/runtime");
+const { decryptSecret } = require("../security/secretEncryption");
 
 class PayOSService {
   /**
@@ -17,9 +19,9 @@ class PayOSService {
         [organizerUserId]
       );
       if (settings.length > 0 && settings[0].payos_client_id && settings[0].payos_api_key && settings[0].payos_checksum_key) {
-        clientId = settings[0].payos_client_id;
-        apiKey = settings[0].payos_api_key;
-        checksumKey = settings[0].payos_checksum_key;
+        clientId = decryptSecret(settings[0].payos_client_id, "payment");
+        apiKey = decryptSecret(settings[0].payos_api_key, "payment");
+        checksumKey = decryptSecret(settings[0].payos_checksum_key, "payment");
       }
     }
 
@@ -61,11 +63,13 @@ class PayOSService {
 
     // Convert order_code (e.g. VTK-711710) to Integer for PayOS
     const numericMatch = String(order.order_code).replace(/\D/g, "");
-    const orderCodeInt = Number(numericMatch) || Math.floor(100000 + Math.random() * 900000);
+    const orderCodeInt = Number(numericMatch.slice(-15));
+    if (!Number.isSafeInteger(orderCodeInt) || orderCodeInt <= 0) throw new Error("Order code is not PayOS-compatible");
+    await pool.query("UPDATE orders SET payos_order_code = ? WHERE id = ? AND payos_order_code IS NULL", [String(orderCodeInt), order.id]);
     const amount = Number(order.final_amount);
     const description = `VTK ${order.order_code}`.slice(0, 25);
-    const returnUrl = `${baseUrl}/my-tickets?status=success&orderCode=${order.order_code}`;
-    const cancelUrl = `${baseUrl}/events/${order.event_id}?status=cancelled&orderCode=${order.order_code}`;
+    const returnUrl = process.env.PAYOS_RETURN_URL || `${baseUrl}/my-tickets?status=success&orderCode=${order.order_code}`;
+    const cancelUrl = process.env.PAYOS_CANCEL_URL || `${baseUrl}/events/${order.event_id}?status=cancelled&orderCode=${order.order_code}`;
 
     const [items] = await pool.query(
       `SELECT oi.*, tc.name as category_name
@@ -121,9 +125,12 @@ class PayOSService {
           status: paymentLinkRes.status,
         };
       } catch (err) {
-        logger.warn(`[PayOSService] PayOS API Live Call Warning: ${err.message}. Using dynamic VietQR PayOS payload.`);
+        logger.warn(`[PayOSService] PayOS API call failed: ${err.message}`);
+        if (!validateRuntimeConfig(process.env).allowMocks) throw new Error("PayOS is temporarily unavailable");
       }
     }
+
+    if (!validateRuntimeConfig(process.env).allowMocks) throw new Error("PayOS credentials are not configured");
 
     // Developer / Mock fallback if live API keys not set or API unreachable
     const defaultBankId = "MB";
@@ -164,8 +171,13 @@ class PayOSService {
         verifiedData = client.webhooks.verify(webhookPayload);
         logger.info(`[PayOSService] Verified genuine PayOS webhook for orderCode: ${verifiedData?.orderCode || verifiedData?.data?.orderCode}`);
       } catch (err) {
-        logger.warn(`[PayOSService] Webhook signature verification warning: ${err.message}. Processing payload.`);
+        logger.error(`[PayOSService] Webhook signature verification FAILED: ${err.message}. Rejecting payload.`);
+        throw new Error("PayOS webhook signature verification failed");
       }
+    } else if (isLive) {
+      // If live mode but missing webhook verifier or data, reject
+      logger.error("[PayOSService] Live mode but webhook payload is missing required data for verification.");
+      throw new Error("PayOS webhook payload missing verification data");
     }
 
     const data = verifiedData?.data || verifiedData || webhookPayload?.data || webhookPayload;
@@ -174,10 +186,7 @@ class PayOSService {
     const amount = Number(data.amount || 0);
 
     // Find order matching numeric order code or string format
-    const [orders] = await pool.query(
-      `SELECT * FROM orders WHERE order_code LIKE ? OR order_code LIKE ?`,
-      [`%${orderCodeNum}%`, `VTK-%${orderCodeNum}%`]
-    );
+    const [orders] = await pool.query("SELECT * FROM orders WHERE payos_order_code = ?", [String(orderCodeNum)]);
 
     if (orders.length === 0) {
       throw new Error(`Order with PayOS code ${orderCodeNum} not found`);
@@ -190,7 +199,10 @@ class PayOSService {
       orderCode: order.order_code,
       transactionId,
       amount: amount || Number(order.final_amount),
+      currency: data.currency || "VND",
+      status: data.code === "00" || data.status === "PAID" ? "PAID" : data.status,
       paymentMethod: "PAYOS",
+      rawPayload: webhookPayload,
     });
   }
 

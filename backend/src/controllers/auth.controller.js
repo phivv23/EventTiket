@@ -27,6 +27,28 @@ class AuthController {
     }
   }
 
+  async refreshToken(req, res, next) {
+    try {
+      const { refreshToken } = req.body;
+      if (!refreshToken) {
+        return res.status(400).json({ success: false, message: "Refresh token is required" });
+      }
+      const data = await authService.refreshAccessToken(refreshToken);
+      res.json({ success: true, data });
+    } catch (err) {
+      res.status(401).json({ success: false, message: err.message });
+    }
+  }
+
+  async logout(req, res, next) {
+    try {
+      await authService.logout(req.user.userId, req.body.refreshToken);
+      res.status(204).end();
+    } catch (err) {
+      next(err);
+    }
+  }
+
   async getMe(req, res, next) {
     try {
       const data = await authService.getProfile(req.user.userId);

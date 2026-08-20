@@ -3,13 +3,38 @@ const jwt = require("jsonwebtoken");
 const { v4: uuidv4 } = require("uuid");
 const { ethers } = require("ethers");
 const pool = require("../config/database");
+const { encryptSecret } = require("../security/secretEncryption");
 require("dotenv").config();
 
-const JWT_SECRET = process.env.JWT_SECRET || "super_secret_jwt_key_change_in_production_998877";
-const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "7d";
+const JWT_SECRET = process.env.JWT_SECRET;
+const JWT_ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || JWT_SECRET;
+const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || JWT_SECRET;
+const JWT_EXPIRES_IN = process.env.JWT_ACCESS_EXPIRES_IN || process.env.JWT_EXPIRES_IN || "15m";
+const JWT_REFRESH_EXPIRES_IN = process.env.JWT_REFRESH_EXPIRES_IN || "30d";
 
 class AuthService {
-  async register({ email, password, fullName, phone, role = "CUSTOMER" }) {
+  async generateTokens({ userId, email, role, walletAddress }, connection = pool) {
+    const token = jwt.sign(
+      { userId, email, role, walletAddress },
+      JWT_ACCESS_SECRET,
+      { expiresIn: JWT_EXPIRES_IN }
+    );
+    const sessionId = uuidv4();
+    const refreshToken = jwt.sign(
+      { userId, type: "refresh", sessionId },
+      JWT_REFRESH_SECRET,
+      { expiresIn: JWT_REFRESH_EXPIRES_IN }
+    );
+    const refreshHash = require("crypto").createHash("sha256").update(refreshToken).digest("hex");
+    await connection.query(
+      `INSERT INTO refresh_sessions (id, user_id, token_hash, expires_at)
+       VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL 30 DAY))`,
+      [sessionId, userId, refreshHash]
+    );
+    return { token, refreshToken };
+  }
+
+  async register({ email, password, fullName, phone, role }) {
     // Check if user exists
     const [existing] = await pool.query("SELECT id FROM users WHERE email = ?", [email]);
     if (existing.length > 0) {
@@ -17,11 +42,12 @@ class AuthService {
     }
 
     const userId = "usr-" + uuidv4().slice(0, 8);
-    const passwordHash = await bcrypt.hash(password, 10);
+    const passwordHash = await bcrypt.hash(password, 12);
 
-    // Create custodial wallet
+    // Create custodial wallet and encrypt its private key
     const randomWallet = ethers.Wallet.createRandom();
     const walletId = "wal-" + uuidv4().slice(0, 8);
+    const encryptedPrivateKey = encryptSecret(randomWallet.privateKey, "wallet");
 
     const connection = await pool.getConnection();
     try {
@@ -29,25 +55,27 @@ class AuthService {
 
       await connection.query(
         "INSERT INTO users (id, email, password_hash, full_name, phone, role, status, email_verified) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 1)",
-        [userId, email, passwordHash, fullName, phone, role]
+        [userId, email, passwordHash, fullName, phone, "CUSTOMER"]
       );
 
       await connection.query(
-        "INSERT INTO wallets (id, user_id, address, wallet_type, is_smart_account) VALUES (?, ?, ?, 'CUSTODIAL', 1)",
-        [walletId, userId, randomWallet.address]
+        "INSERT INTO wallets (id, user_id, address, wallet_type, encrypted_private_key, is_smart_account) VALUES (?, ?, ?, 'CUSTODIAL', ?, 1)",
+        [walletId, userId, randomWallet.address, encryptedPrivateKey]
       );
 
       await connection.commit();
 
-      const token = jwt.sign(
-        { userId, email, role, walletAddress: randomWallet.address },
-        JWT_SECRET,
-        { expiresIn: JWT_EXPIRES_IN }
-      );
+      const tokens = await this.generateTokens({
+        userId,
+        email,
+        role: "CUSTOMER",
+        walletAddress: randomWallet.address,
+      }, connection);
 
       return {
-        user: { id: userId, email, fullName, role, walletAddress: randomWallet.address },
-        token,
+        user: { id: userId, email, fullName, role: "CUSTOMER", walletAddress: randomWallet.address },
+        token: tokens.token,
+        refreshToken: tokens.refreshToken,
       };
     } catch (err) {
       await connection.rollback();
@@ -71,16 +99,18 @@ class AuthService {
     }
 
     const user = users[0];
+    if (user.status !== "ACTIVE") throw new Error("Account is inactive");
     const isMatch = await bcrypt.compare(password, user.password_hash);
     if (!isMatch) {
       throw new Error("Invalid email or password");
     }
 
-    const token = jwt.sign(
-      { userId: user.id, email: user.email, role: user.role, walletAddress: user.wallet_address },
-      JWT_SECRET,
-      { expiresIn: JWT_EXPIRES_IN }
-    );
+    const tokens = await this.generateTokens({
+      userId: user.id,
+      email: user.email,
+      role: user.role,
+      walletAddress: user.wallet_address,
+    });
 
     return {
       user: {
@@ -90,8 +120,73 @@ class AuthService {
         role: user.role,
         walletAddress: user.wallet_address,
       },
-      token,
+      token: tokens.token,
+      refreshToken: tokens.refreshToken,
     };
+  }
+
+  async refreshAccessToken(refreshToken) {
+    if (!refreshToken) {
+      throw new Error("Refresh token is required");
+    }
+
+    let decoded;
+    try {
+      decoded = jwt.verify(refreshToken, JWT_REFRESH_SECRET);
+    } catch (err) {
+      throw new Error("Invalid or expired refresh token");
+    }
+
+    if (decoded.type !== "refresh" || !decoded.userId || !decoded.sessionId) {
+      throw new Error("Invalid refresh token payload");
+    }
+
+    const tokenHash = require("crypto").createHash("sha256").update(refreshToken).digest("hex");
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [sessions] = await connection.query(
+        `SELECT id FROM refresh_sessions WHERE id = ? AND user_id = ? AND token_hash = ?
+         AND revoked_at IS NULL AND expires_at > NOW() FOR UPDATE`,
+        [decoded.sessionId, decoded.userId, tokenHash]
+      );
+      if (!sessions.length) throw new Error("Refresh token has been revoked or reused");
+
+      const [users] = await connection.query(
+        "SELECT u.*, w.address as wallet_address FROM users u LEFT JOIN wallets w ON u.id = w.user_id WHERE u.id = ? AND u.status = 'ACTIVE'",
+        [decoded.userId]
+      );
+      if (users.length === 0) throw new Error("User not found or account inactive");
+
+      const user = users[0];
+      await connection.query("UPDATE refresh_sessions SET revoked_at = NOW() WHERE id = ?", [decoded.sessionId]);
+      const tokens = await this.generateTokens({
+        userId: user.id,
+        email: user.email,
+        role: user.role,
+        walletAddress: user.wallet_address,
+      }, connection);
+      await connection.commit();
+      return {
+        user: { id: user.id, email: user.email, fullName: user.full_name, role: user.role, walletAddress: user.wallet_address },
+        token: tokens.token,
+        refreshToken: tokens.refreshToken,
+      };
+    } catch (err) {
+      await connection.rollback();
+      throw err;
+    } finally {
+      connection.release();
+    }
+  }
+
+  async logout(userId, refreshToken) {
+    if (!refreshToken) return;
+    const tokenHash = require("crypto").createHash("sha256").update(refreshToken).digest("hex");
+    await pool.query(
+      "UPDATE refresh_sessions SET revoked_at = NOW() WHERE user_id = ? AND token_hash = ? AND revoked_at IS NULL",
+      [userId, tokenHash]
+    );
   }
 
   async getProfile(userId) {

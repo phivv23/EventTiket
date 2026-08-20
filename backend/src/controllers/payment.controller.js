@@ -1,5 +1,8 @@
 const paymentService = require("../services/payment.service");
 const payosService = require("../services/payos.service");
+const { verifyVNPaySignature, verifyWebhookHMAC } = require("../utils/webhookVerifier");
+const logger = require("../utils/logger");
+require("dotenv").config();
 
 class PaymentController {
   async getVietQR(req, res, next) {
@@ -21,12 +24,9 @@ class PaymentController {
     }
   }
 
-  /**
-   * Create PayOS Payment Link
-   */
   async createPayOSLink(req, res, next) {
     try {
-      const baseUrl = req.headers.origin || `http://${req.headers.host || "localhost:3000"}`;
+      const baseUrl = `${req.protocol}://${req.get("host")}`;
       const data = await payosService.createPaymentLink(req.params.orderId, req.user.userId, baseUrl);
       res.json({ success: true, data });
     } catch (err) {
@@ -34,37 +34,45 @@ class PaymentController {
     }
   }
 
-  /**
-   * PayOS Webhook Callback
-   */
   async handlePayOSWebhook(req, res, next) {
     try {
       const data = await payosService.processPayOSWebhook(req.body);
-      res.json({ success: true, code: "00", message: "Success", data });
-    } catch (err) {
-      res.status(400).json({ success: false, code: "99", message: err.message });
-    }
-  }
-
-  /**
-   * Get PayOS Link Status
-   */
-  async getPayOSInfo(req, res, next) {
-    try {
-      const data = await payosService.getPaymentLinkInformation(Number(req.params.orderCode));
       res.json({ success: true, data });
     } catch (err) {
       next(err);
     }
   }
 
+  /**
+   * Generic payment webhook handler (VietQR / custom gateways).
+   * Verifies HMAC-SHA256 signature before processing.
+   */
   async handleWebhook(req, res, next) {
     try {
-      const { orderCode, transactionId, amount, paymentMethod, signature } = req.body;
+      const { orderCode, transactionId, amount, currency, status, paymentMethod } = req.body;
+      const signature = req.get("x-webhook-signature");
+
+      // C1: Verify webhook signature if a signing secret is configured
+      const webhookSecret = process.env.WEBHOOK_SIGNING_SECRET;
+      if (!webhookSecret) {
+        return res.status(503).json({ success: false, message: "Webhook verification is not configured" });
+      } else {
+        // Build the canonical string to verify (same fields the sender signs)
+        const rawBodyString = req.rawBody ? req.rawBody.toString("utf8") : "";
+
+        const isValid = verifyWebhookHMAC(rawBodyString, signature, webhookSecret);
+        if (!isValid) {
+          logger.warn(`[PaymentController] Invalid webhook signature for orderCode: ${orderCode}`);
+          return res.status(400).json({ success: false, message: "Invalid webhook signature" });
+        }
+      }
+
       const data = await paymentService.processPaymentWebhook({
         orderCode,
         transactionId,
         amount,
+        currency,
+        status,
         paymentMethod,
         signature,
         rawPayload: req.body,
@@ -75,9 +83,24 @@ class PaymentController {
     }
   }
 
+  /**
+   * VNPay IPN handler.
+   * Verifies HMAC-SHA512 signature before processing.
+   */
   async handleVNPayIPN(req, res, next) {
     try {
       const vnpParams = req.query;
+
+      // C1: Verify VNPay secure hash
+      const vnpaySecret = process.env.VNPAY_HASH_SECRET;
+      if (vnpaySecret) {
+        const isValid = verifyVNPaySignature(vnpParams);
+        if (!isValid) {
+          logger.warn(`[PaymentController] Invalid VNPay IPN signature for TxnRef: ${vnpParams["vnp_TxnRef"]}`);
+          return res.json({ RspCode: "97", Message: "Invalid Signature" });
+        }
+      }
+
       const orderCode = vnpParams["vnp_TxnRef"];
       const responseCode = vnpParams["vnp_ResponseCode"];
       const transactionId = vnpParams["vnp_TransactionNo"];
@@ -89,6 +112,8 @@ class PaymentController {
           orderCode,
           transactionId,
           amount,
+          currency: "VND",
+          status: "PAID",
           paymentMethod: "VNPAY",
           rawPayload: vnpParams,
         });
@@ -98,6 +123,22 @@ class PaymentController {
       }
     } catch (err) {
       res.status(500).json({ RspCode: "99", Message: err.message });
+    }
+  }
+
+  async getOrderStatus(req, res, next) {
+    try {
+      const pool = require("../config/database");
+      const [orders] = await pool.query(
+        "SELECT id, order_code, status, final_amount, created_at, expires_at FROM orders WHERE id = ? AND user_id = ?",
+        [req.params.orderId, req.user.userId]
+      );
+      if (orders.length === 0) {
+        return res.status(404).json({ success: false, message: "Order not found" });
+      }
+      res.json({ success: true, data: orders[0] });
+    } catch (err) {
+      next(err);
     }
   }
 }

@@ -1,84 +1,54 @@
 const crypto = require("crypto");
 const redis = require("../config/redis");
-require("dotenv").config();
+const { validateRuntimeConfig } = require("../config/runtime");
+const { signPayload, verifySignedPayload } = require("./signature");
 
-const QR_SECRET = process.env.QR_SIGNING_SECRET || "default_qr_secret_key_2026";
-const TIME_SLOT_SECONDS = 15; // Rotates every 15s
+const runtime = validateRuntimeConfig(process.env);
+const TIME_SLOT_SECONDS = 15;
+let privateKey = runtime.qrPrivateKey;
+let publicKey = runtime.qrPublicKey;
+if (!privateKey || !publicKey) {
+  const pair = crypto.generateKeyPairSync("ed25519");
+  privateKey = pair.privateKey.export({ type: "pkcs8", format: "pem" });
+  publicKey = pair.publicKey.export({ type: "spki", format: "pem" });
+}
 
-/**
- * Generate a dynamic signed QR payload
- * @param {string} ticketId
- * @param {string} ticketCode
- */
-async function generateDynamicQRPayload(ticketId, ticketCode) {
+function getPublicKeyInfo() {
+  return { algorithm: "Ed25519", keyVersion: runtime.qrKeyVersion, publicKey };
+}
+
+async function generateDynamicQRPayload(ticketId, ticketCode, eventId) {
   const currentTimestamp = Math.floor(Date.now() / 1000);
-  const timeSlot = Math.floor(currentTimestamp / TIME_SLOT_SECONDS);
-  const nonce = crypto.randomBytes(8).toString("hex");
-
-  // Signature = HMAC-SHA256(ticketId + timeSlot + nonce, SECRET)
-  const dataToSign = `${ticketId}:${ticketCode}:${timeSlot}:${nonce}`;
-  const signature = crypto.createHmac("sha256", QR_SECRET).update(dataToSign).digest("hex");
-
-  // Save session nonce in Redis with TTL 60s (handles 1-slot boundary grace window)
-  await redis.set(`qr:nonce:${ticketId}:${nonce}`, "1", "EX", 60);
-
   const payload = {
-    t: ticketId,
-    c: ticketCode,
-    s: timeSlot,
-    n: nonce,
-    sig: signature,
+    ticketId, ticketCode, eventId,
+    slot: Math.floor(currentTimestamp / TIME_SLOT_SECONDS),
+    nonce: crypto.randomBytes(16).toString("hex"),
+    keyVersion: runtime.qrKeyVersion,
   };
-
-  return {
-    qrString: JSON.stringify(payload),
-    expiresIn: TIME_SLOT_SECONDS - (currentTimestamp % TIME_SLOT_SECONDS),
-    timeSlot,
-    nonce,
-  };
+  const signature = signPayload(payload, privateKey);
+  await redis.set(`qr:nonce:${ticketId}:${payload.nonce}`, "1", "EX", 60);
+  return { qrString: JSON.stringify({ ...payload, signature }), expiresIn: TIME_SLOT_SECONDS - (currentTimestamp % TIME_SLOT_SECONDS), ...payload, signature };
 }
 
-/**
- * Verify a scanned dynamic QR payload
- * @param {object} payload { t, c, s, n, sig }
- */
-async function verifyDynamicQRPayload(payload) {
-  if (!payload || typeof payload !== "object") {
-    return { valid: false, reason: "Invalid QR data format" };
+async function verifyDynamicQRPayload(input, { consumeNonce = true, allowExpired = false } = {}) {
+  if (!input || typeof input !== "object") return { valid: false, reason: "Invalid QR data format" };
+  const { signature, ...payload } = input;
+  const { ticketId, ticketCode, eventId, slot, nonce, keyVersion } = payload;
+  if (!ticketId || !ticketCode || !eventId || slot === undefined || !nonce || !keyVersion || !signature) return { valid: false, reason: "Missing required QR fields" };
+  if (keyVersion !== runtime.qrKeyVersion) return { valid: false, reason: "Unknown QR signing key" };
+  const currentSlot = Math.floor(Date.now() / 1000 / TIME_SLOT_SECONDS);
+  if (!allowExpired && Math.abs(currentSlot - Number(slot)) > 1) return { valid: false, reason: "QR Code expired" };
+  if (!verifySignedPayload(payload, signature, publicKey)) return { valid: false, reason: "Invalid QR cryptographic signature" };
+  if (consumeNonce) {
+    const consumed = await redis.del(`qr:nonce:${ticketId}:${nonce}`);
+    if (!consumed) return { valid: false, reason: "QR code already used, expired or invalidated" };
   }
-
-  const { t: ticketId, c: ticketCode, s: timeSlot, n: nonce, sig: signature } = payload;
-
-  if (!ticketId || !ticketCode || timeSlot === undefined || !nonce || !signature) {
-    return { valid: false, reason: "Missing required QR fields" };
-  }
-
-  const currentTimestamp = Math.floor(Date.now() / 1000);
-  const currentSlot = Math.floor(currentTimestamp / TIME_SLOT_SECONDS);
-
-  // Allow current slot or previous slot (to handle boundary scan delays)
-  if (Math.abs(currentSlot - Number(timeSlot)) > 1) {
-    return { valid: false, reason: "QR Code expired" };
-  }
-
-  // Verify HMAC signature
-  const dataToSign = `${ticketId}:${ticketCode}:${timeSlot}:${nonce}`;
-  const expectedSignature = crypto.createHmac("sha256", QR_SECRET).update(dataToSign).digest("hex");
-
-  if (signature !== expectedSignature) {
-    return { valid: false, reason: "Invalid QR cryptographic signature" };
-  }
-
-  // Consume nonce atomically from Redis (single-use replay protection)
-  const consumed = await redis.del(`qr:nonce:${ticketId}:${nonce}`);
-  if (!consumed || consumed === 0) {
-    return { valid: false, reason: "QR code already used, expired or invalidated" };
-  }
-
-  return { valid: true, ticketId, ticketCode };
+  return { valid: true, ticketId, ticketCode, eventId };
 }
 
-module.exports = {
-  generateDynamicQRPayload,
-  verifyDynamicQRPayload,
-};
+function signOfflineCatalog(catalog) {
+  const payload = { ...catalog, keyVersion: runtime.qrKeyVersion };
+  return { ...payload, signature: signPayload(payload, privateKey) };
+}
+
+module.exports = { generateDynamicQRPayload, verifyDynamicQRPayload, signOfflineCatalog, getPublicKeyInfo };

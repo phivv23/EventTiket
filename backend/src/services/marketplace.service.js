@@ -1,5 +1,6 @@
 const { v4: uuidv4 } = require("uuid");
 const pool = require("../config/database");
+const { blockchainQueue } = require("../queue/blockchain.queue");
 
 class MarketplaceService {
   /**
@@ -43,7 +44,8 @@ class MarketplaceService {
 
         originalPrice = Number(rtt.base_price);
         eventId = rtt.event_id;
-        tokenId = rtt.token_id || 1;
+        if (!rtt.token_id) throw new Error("Asset has not been confirmed on-chain");
+        tokenId = rtt.token_id;
       } else {
         throw new Error("Only RTT resale currently supported");
       }
@@ -58,6 +60,17 @@ class MarketplaceService {
 
       if (!policy.resale_enabled) {
         throw new Error("Resale is disabled for this event");
+      }
+
+      const [resaleHistory] = await connection.query(
+        `SELECT COUNT(*) resale_count, MAX(created_at) last_resale_at FROM transfers
+         WHERE asset_type = 'RTT' AND asset_id = ? AND transfer_type = 'MARKETPLACE_SALE'`,
+        [assetId]
+      );
+      if (Number(resaleHistory[0].resale_count) >= Number(policy.max_resale_count)) throw new Error("Maximum resale count reached");
+      if (resaleHistory[0].last_resale_at) {
+        const cooldownUntil = new Date(resaleHistory[0].last_resale_at).getTime() + Number(policy.cooldown_hours || 0) * 3600000;
+        if (Date.now() < cooldownUntil) throw new Error("Resale cooldown is still active");
       }
 
       const maxAllowedPrice = originalPrice * Number(policy.max_price_multiplier);
@@ -92,21 +105,51 @@ class MarketplaceService {
   }
 
   /**
-   * Get all active resale listings
+   * Get all active resale listings with optional search, filter & sort
    */
-  async getActiveListings() {
-    const [listings] = await pool.query(
-      `SELECT l.*, e.name as event_name, e.banner_url, e.start_at, v.name as venue_name,
-              u.full_name as seller_name, tc.name as category_name
-       FROM listings l
-       JOIN events e ON l.event_id = e.id
-       LEFT JOIN venues v ON e.venue_id = v.id
-       JOIN users u ON l.seller_user_id = u.id
-       JOIN rtts r ON l.asset_id = r.id
-       JOIN ticket_categories tc ON r.category_id = tc.id
-       WHERE l.status = 'ACTIVE' AND (l.expires_at > NOW() OR l.expires_at IS NULL)
-       ORDER BY l.created_at DESC`
-    );
+  async getActiveListings({ search, categoryId, minPrice, maxPrice, sortBy } = {}) {
+    let query = `
+      SELECT l.*, e.name as event_name, e.banner_url, e.start_at, v.name as venue_name,
+             u.full_name as seller_name, tc.name as category_name
+      FROM listings l
+      JOIN events e ON l.event_id = e.id
+      LEFT JOIN venues v ON e.venue_id = v.id
+      JOIN users u ON l.seller_user_id = u.id
+      JOIN rtts r ON l.asset_id = r.id
+      JOIN ticket_categories tc ON r.category_id = tc.id
+      WHERE l.status = 'ACTIVE' AND (l.expires_at > NOW() OR l.expires_at IS NULL)
+    `;
+    const params = [];
+
+    if (search && search.trim()) {
+      query += ` AND (e.name LIKE ? OR v.name LIKE ?)`;
+      params.push(`%${search.trim()}%`, `%${search.trim()}%`);
+    }
+
+    if (categoryId) {
+      query += ` AND tc.id = ?`;
+      params.push(categoryId);
+    }
+
+    if (minPrice && !isNaN(Number(minPrice))) {
+      query += ` AND l.listing_price >= ?`;
+      params.push(Number(minPrice));
+    }
+
+    if (maxPrice && !isNaN(Number(maxPrice))) {
+      query += ` AND l.listing_price <= ?`;
+      params.push(Number(maxPrice));
+    }
+
+    if (sortBy === "price_asc") {
+      query += ` ORDER BY l.listing_price ASC`;
+    } else if (sortBy === "price_desc") {
+      query += ` ORDER BY l.listing_price DESC`;
+    } else {
+      query += ` ORDER BY l.created_at DESC`;
+    }
+
+    const [listings] = await pool.query(query, params);
     return listings;
   }
 
@@ -143,33 +186,44 @@ class MarketplaceService {
       if (buyerWallets.length === 0) throw new Error("Buyer wallet not found");
       const buyerWalletAddress = buyerWallets[0].address;
 
-      // 1. Mark Listing as SOLD
-      await connection.query("UPDATE listings SET status = 'SOLD' WHERE id = ?", [listingId]);
+      // C4: Verify payment record exists for this resale purchase
+      const [payments] = await connection.query(
+        `SELECT id, status FROM payments
+         WHERE order_id = ? AND status = 'SUCCESS'
+         LIMIT 1`,
+        [listingId]
+      );
+      if (payments.length === 0) {
+        throw new Error("Payment required before completing resale purchase. No successful payment record found.");
+      }
+
+      // Stage the sale until the on-chain operator transfer is confirmed.
+      await connection.query("UPDATE listings SET status = 'PENDING_CHAIN' WHERE id = ?", [listingId]);
 
       // 2. Transfer RTT to buyer in MySQL
-      await connection.query("UPDATE rtts SET owner_wallet = ?, status = 'MINTED' WHERE id = ?", [
+      await connection.query("UPDATE rtts SET pending_owner_wallet = ?, status = 'TRANSFER_PENDING' WHERE id = ?", [
         buyerWalletAddress,
         listing.asset_id,
       ]);
 
       // 3. Record transfer history
       const transferId = "trf-" + uuidv4().slice(0, 8);
-      const txHash = "0xrelayer_resale_" + Date.now();
+      const txHash = null;
       await connection.query(
         `INSERT INTO transfers (id, asset_type, asset_id, from_user_id, to_user_id, transfer_type, fee_amount, tx_hash)
          VALUES (?, ?, ?, ?, ?, 'MARKETPLACE_SALE', ?, ?)`,
         [transferId, listing.asset_type, listing.asset_id, listing.seller_user_id, buyerUserId, listing.fee_amount, txHash]
       );
 
-      // 4. Record to blockchain_transactions
+      // 4. Outbox Event for Smart Contract Operator Resale Execution (Dispatched via OutboxPoller)
       await connection.query(
-        `INSERT INTO blockchain_transactions (id, tx_hash, action_type, entity_type, entity_id, chain_id, status, gas_used, confirmed_at)
-         VALUES (UUID(), ?, 'RESALE_OPERATOR_ESCROW', 'RTT', ?, 31337, 'CONFIRMED', 142000, NOW())`,
-        [txHash, listing.asset_id]
+        `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status)
+         VALUES (UUID(), 'LISTING', ?, 'EXECUTE_OPERATOR_SALE', ?, 'PENDING')`,
+        [listingId, JSON.stringify({ listingId, rttId: listing.asset_id, buyerAddress: buyerWalletAddress, feeAmount: listing.fee_amount })]
       );
 
       await connection.commit();
-      return { success: true, listingId, newOwner: buyerWalletAddress, transferId, txHash };
+      return { success: true, listingId, pendingOwner: buyerWalletAddress, transferId, status: "PENDING_CHAIN" };
     } catch (err) {
       await connection.rollback();
       throw err;

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import api from "../services/api";
 import { useAuth } from "../hooks/useAuth";
+import { useToast } from "../context/ToastContext";
 import {
   User,
   Shield,
@@ -17,6 +18,7 @@ import {
 
 export default function ProfilePage() {
   const { user } = useAuth();
+  const toast = useToast();
   const [householdData, setHouseholdData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
@@ -42,6 +44,7 @@ export default function ProfilePage() {
     if (user?.walletAddress) {
       navigator.clipboard.writeText(user.walletAddress);
       setCopied(true);
+      toast.info("Đã sao chép địa chỉ ví Gasless");
       setTimeout(() => setCopied(false), 2000);
     }
   };

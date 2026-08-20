@@ -1,91 +1,156 @@
-version: '3.8'
+name: vietticket-pilot
+
+x-backend-environment: &backend-environment
+  NODE_ENV: production
+  APP_MODE: ${APP_MODE:-pilot}
+  DB_HOST: mysql
+  DB_PORT: 3306
+  DB_USER: root
+  DB_PASSWORD: ${DB_ROOT_PASSWORD:?DB_ROOT_PASSWORD is required}
+  DB_NAME: ${DB_NAME:-vietticket_db}
+  REDIS_HOST: redis
+  REDIS_PORT: 6379
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+  JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?JWT_ACCESS_SECRET is required}
+  JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET is required}
+  JWT_SECRET: ${JWT_ACCESS_SECRET:?JWT_ACCESS_SECRET is required}
+  JWT_ACCESS_EXPIRES_IN: ${JWT_ACCESS_EXPIRES_IN:-15m}
+  JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-30d}
+  PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:?PII_ENCRYPTION_KEY is required}
+  CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:?CREDENTIAL_ENCRYPTION_KEY is required}
+  QR_PRIVATE_KEY: ${QR_PRIVATE_KEY:?QR_PRIVATE_KEY is required}
+  QR_PUBLIC_KEY: ${QR_PUBLIC_KEY:?QR_PUBLIC_KEY is required}
+  QR_KEY_VERSION: ${QR_KEY_VERSION:-v1}
+  CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS is required}
+  TRUST_PROXY: ${TRUST_PROXY:-1}
+  BLOCKCHAIN_RPC_URL: ${BLOCKCHAIN_RPC_URL:?BLOCKCHAIN_RPC_URL is required}
+  CHAIN_ID: ${CHAIN_ID:?CHAIN_ID is required}
+  BLOCKCHAIN_CONFIRMATIONS: ${BLOCKCHAIN_CONFIRMATIONS:-2}
+  RELAYER_PRIVATE_KEY: ${RELAYER_PRIVATE_KEY:?RELAYER_PRIVATE_KEY is required}
+  TICKET_RIGHT_CONTRACT_ADDRESS: ${TICKET_RIGHT_CONTRACT_ADDRESS:?TICKET_RIGHT_CONTRACT_ADDRESS is required}
+  TICKET_MARKETPLACE_CONTRACT_ADDRESS: ${TICKET_MARKETPLACE_CONTRACT_ADDRESS:?TICKET_MARKETPLACE_CONTRACT_ADDRESS is required}
+  TICKET_REGISTRY_CONTRACT_ADDRESS: ${TICKET_REGISTRY_CONTRACT_ADDRESS:?TICKET_REGISTRY_CONTRACT_ADDRESS is required}
+  PAYOS_CLIENT_ID: ${PAYOS_CLIENT_ID:?PAYOS_CLIENT_ID is required}
+  PAYOS_API_KEY: ${PAYOS_API_KEY:?PAYOS_API_KEY is required}
+  PAYOS_CHECKSUM_KEY: ${PAYOS_CHECKSUM_KEY:?PAYOS_CHECKSUM_KEY is required}
+  PAYOS_RETURN_URL: ${PAYOS_RETURN_URL:?PAYOS_RETURN_URL is required}
+  PAYOS_CANCEL_URL: ${PAYOS_CANCEL_URL:?PAYOS_CANCEL_URL is required}
+  SMTP_HOST: ${SMTP_HOST:?SMTP_HOST is required}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_SECURE: ${SMTP_SECURE:-false}
+  SMTP_USER: ${SMTP_USER:?SMTP_USER is required}
+  SMTP_PASS: ${SMTP_PASS:?SMTP_PASS is required}
+  SMTP_FROM: ${SMTP_FROM:?SMTP_FROM is required}
+  OUTBOX_POLL_INTERVAL_MS: ${OUTBOX_POLL_INTERVAL_MS:-5000}
+  OUTBOX_PROCESSING_LEASE_MS: ${OUTBOX_PROCESSING_LEASE_MS:-120000}
+  WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+
+x-backend-service: &backend-service
+  build:
+    context: ./backend
+    dockerfile: Dockerfile
+  image: vietticket-backend:${IMAGE_TAG:-pilot}
+  restart: unless-stopped
+  environment: *backend-environment
+  depends_on:
+    mysql:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  networks:
+    - vietticket_prod_net
+  security_opt:
+    - no-new-privileges:true
 
 services:
-  # 1. MySQL 8.0 Database
   mysql:
-    image: mysql:8.0
-    container_name: vietticket-prod-mysql
-    restart: always
+    image: mysql:8.0.39
+    restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-rootpassword}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?DB_ROOT_PASSWORD is required}
       MYSQL_DATABASE: ${DB_NAME:-vietticket_db}
-    ports:
-      - "3306:3306"
+    expose:
+      - "3306"
     volumes:
       - mysql_prod_data:/var/lib/mysql
       - ./database/migrations:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p$${DB_ROOT_PASSWORD:-rootpassword}"]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 10
+      start_period: 20s
     networks:
       - vietticket_prod_net
 
-  # 2. Redis 7.0 Cache & Queue
   redis:
-    image: redis:7.0-alpine
-    container_name: vietticket-prod-redis
-    restart: always
-    command: redis-server --appendonly yes
-    ports:
-      - "6379:6379"
+    image: redis:7.2.5-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"]
+    expose:
+      - "6379"
     volumes:
       - redis_prod_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep PONG"]
       interval: 10s
       timeout: 5s
-      retries: 5
-    networks:
-      - vietticket_prod_net
-
-  # 3. Backend REST API & BullMQ Relayer
-  backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: vietticket-prod-backend
-    restart: always
+      retries: 10
     environment:
-      NODE_ENV: production
-      PORT: 5000
-      DB_HOST: mysql
-      DB_PORT: 3306
-      DB_USER: root
-      DB_PASSWORD: ${DB_ROOT_PASSWORD:-rootpassword}
-      DB_NAME: ${DB_NAME:-vietticket_db}
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      JWT_SECRET: ${JWT_SECRET:-vietticket_jwt_super_secret_2026}
-      QR_SIGNING_SECRET: ${QR_SIGNING_SECRET:-default_qr_secret_key_2026}
-      PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:-vietticket_secure_pii_key_32bytes_2026}
-      BLOCKCHAIN_RPC_URL: ${BLOCKCHAIN_RPC_URL:-https://api.avax-test.network/ext/bc/C/rpc}
-      RELAYER_PRIVATE_KEY: ${RELAYER_PRIVATE_KEY}
-      TICKET_RIGHT_CONTRACT_ADDRESS: ${TICKET_RIGHT_CONTRACT_ADDRESS}
-      TICKET_MARKETPLACE_CONTRACT_ADDRESS: ${TICKET_MARKETPLACE_CONTRACT_ADDRESS}
-      TICKET_REGISTRY_CONTRACT_ADDRESS: ${TICKET_REGISTRY_CONTRACT_ADDRESS}
-    depends_on:
-      mysql:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
     networks:
       - vietticket_prod_net
 
-  # 4. Frontend Web Application & Nginx Reverse Proxy
+  backend-api:
+    <<: *backend-service
+    command: ["node", "src/server.js"]
+    environment:
+      <<: *backend-environment
+      PORT: 5000
+      PROCESS_ROLE: api
+    expose:
+      - "5000"
+    networks:
+      vietticket_prod_net:
+        aliases:
+          - backend
+    stop_grace_period: 30s
+
+  outbox-poller:
+    <<: *backend-service
+    command: ["node", "src/outbox.js"]
+    environment:
+      <<: *backend-environment
+      PROCESS_ROLE: outbox
+    healthcheck:
+      disable: true
+    stop_grace_period: 2m
+
+  blockchain-worker:
+    <<: *backend-service
+    command: ["node", "src/worker.js"]
+    environment:
+      <<: *backend-environment
+      PROCESS_ROLE: worker
+    healthcheck:
+      disable: true
+    stop_grace_period: 2m
+
   frontend:
     build:
       context: .
       dockerfile: ./frontend/Dockerfile
-    container_name: vietticket-prod-frontend
-    restart: always
+    image: vietticket-frontend:${IMAGE_TAG:-pilot}
+    restart: unless-stopped
     ports:
-      - "80:80"
+      - "${HTTP_PORT:-80}:80"
     depends_on:
-      - backend
+      backend-api:
+        condition: service_healthy
     networks:
       - vietticket_prod_net
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   mysql_prod_data:

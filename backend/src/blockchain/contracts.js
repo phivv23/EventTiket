@@ -6,6 +6,7 @@ const TicketRightABI = [
   "function mintRTB(address to, bytes32 eventId, bytes32 categoryId, uint256 originalPrice, uint256 expiresAt, string uri) external returns (uint256)",
   "function convertRTBToRTT(uint256 rtbTokenId, string rttUri) external returns (uint256)",
   "function ownerOf(uint256 tokenId) external view returns (address)",
+  "function transferFrom(address from, address to, uint256 tokenId) external",
   "function getAsset(uint256 tokenId) external view returns (tuple(uint8 assetType, bytes32 eventId, bytes32 categoryId, uint256 originalPrice, uint256 issuedAt, uint256 expiresAt, uint8 status))",
   "event RTBMinted(uint256 indexed tokenId, address indexed to, bytes32 eventId, bytes32 categoryId, uint256 originalPrice)",
   "event RTTMinted(uint256 indexed tokenId, address indexed to, bytes32 eventId, bytes32 categoryId, uint256 rtbId)",
