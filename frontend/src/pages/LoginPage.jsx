@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
 import { useToast } from "../context/ToastContext";
-import { Ticket, UserPlus, LogIn, Building2, User } from "lucide-react";
+import { Ticket, UserPlus, LogIn } from "lucide-react";
 
 export default function LoginPage() {
   const { login, register } = useAuth();
@@ -14,7 +14,6 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
-  const [role, setRole] = useState("CUSTOMER"); // "CUSTOMER" | "ORGANIZER"
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -34,13 +33,11 @@ export default function LoginPage() {
         }
       } else {
         if (!fullName.trim()) throw new Error("Vui lòng nhập họ và tên");
-        const newUser = await register({ email, password, fullName, phone, role });
-        toast.success("Đăng ký tài khoản và khởi tạo ví Web3 thành công!");
-        if (newUser?.role === "ORGANIZER") {
-          navigate("/dashboard");
-        } else {
-          navigate("/my-tickets");
-        }
+        const registration = await register({ email, password, fullName, phone });
+        toast.success(registration.verificationDelivery
+          ? "Đăng ký thành công. Hãy kiểm tra email để kích hoạt tài khoản."
+          : "Tài khoản đã tạo nhưng email chưa gửi được. Hãy dùng chức năng gửi lại email xác minh.");
+        setMode("login");
       }
     } catch (err) {
       const errMsg = err.response?.data?.message || err.response?.data?.error || err.message || "Thao tác thất bại";
@@ -97,37 +94,6 @@ export default function LoginPage() {
         <form onSubmit={handleSubmit} className="space-y-4 text-xs">
           {mode === "register" && (
             <>
-              {/* Role Selection */}
-              <div className="space-y-1">
-                <label className="font-semibold text-slate-300">Loại tài khoản:</label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setRole("CUSTOMER")}
-                    className={`p-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
-                      role === "CUSTOMER"
-                        ? "bg-indigo-600/20 border-indigo-500 text-white"
-                        : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    <User className="w-3.5 h-3.5 text-indigo-400" />
-                    Khán giả / Mua vé
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRole("ORGANIZER")}
-                    className={`p-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
-                      role === "ORGANIZER"
-                        ? "bg-indigo-600/20 border-indigo-500 text-white"
-                        : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    <Building2 className="w-3.5 h-3.5 text-violet-400" />
-                    Ban tổ chức (BTC)
-                  </button>
-                </div>
-              </div>
-
               <div className="space-y-1">
                 <label className="font-semibold text-slate-300">Họ và tên đầy đủ:</label>
                 <input
@@ -170,6 +136,7 @@ export default function LoginPage() {
             <input
               type="password"
               required
+              minLength={mode === "register" ? 10 : 1}
               placeholder="Tối thiểu 10 ký tự"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -184,6 +151,12 @@ export default function LoginPage() {
           >
             {loading ? "Đang xử lý..." : mode === "login" ? "Đăng nhập ngay" : "Tạo tài khoản & Sinh ví Web3"}
           </button>
+          {mode === "login" && (
+            <div className="flex justify-center gap-4 text-xs text-indigo-300">
+              <button type="button" onClick={() => navigate("/forgot-password")} className="hover:text-indigo-200">Quên mật khẩu?</button>
+              <button type="button" onClick={() => navigate("/resend-verification")} className="hover:text-indigo-200">Gửi lại email xác minh</button>
+            </div>
+          )}
         </form>
       </div>
     </div>

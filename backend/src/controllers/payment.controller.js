@@ -36,7 +36,7 @@ class PaymentController {
 
   async handlePayOSWebhook(req, res, next) {
     try {
-      const data = await payosService.processPayOSWebhook(req.body);
+      const data = await payosService.processPayOSWebhook(req.body, req.rawBody);
       res.json({ success: true, data });
     } catch (err) {
       next(err);

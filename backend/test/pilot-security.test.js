@@ -35,5 +35,6 @@ test("payment webhook validation rejects amount and currency mismatch", () => {
   const base = { orderCode: "VTK-1", amount: 100000, currency: "VND", status: "PAID", transactionId: "txn-1" };
   assert.throws(() => validatePaymentAgainstOrder(order, { ...base, amount: 90000 }), /amount/i);
   assert.throws(() => validatePaymentAgainstOrder(order, { ...base, currency: "USD" }), /currency/i);
+  assert.throws(() => validatePaymentAgainstOrder({ ...order, status: "CANCELLED" }, base), /order status/i);
   assert.doesNotThrow(() => validatePaymentAgainstOrder(order, base));
 });

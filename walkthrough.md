@@ -10,16 +10,19 @@
 - Split API/outbox/worker processes, graceful shutdown, readiness and Prometheus metrics.
 - Pilot policy pages, explicit asynchronous UI states, CI, Docker hardening and operational runbooks.
 
-## Verification evidence (2026-08-20)
-- Backend unit tests: 4 passed.
+## Verification evidence (2026-08-21)
+- Backend unit/security tests: 33 passed, gồm test 100 webhook trùng chỉ tạo một payment và một outbox event.
 - Smart contracts: 11 critical invariant tests passed.
-- Frontend: 1,626 modules transformed and production build passed.
+- Frontend: 1,627 modules transformed and production build passed.
 - Backend and frontend Docker images built successfully.
-- MySQL 8.0.39 initialized migrations 001–006 and became healthy; Redis 7.2.5 became healthy.
-- Pilot API container connected to MySQL/Redis; `/health`, `/ready`, `/metrics` and QR public-key endpoint returned successfully.
-- Auth runtime smoke: attempted role injection remained `CUSTOMER`; refresh token rotated; reused token returned 401; logout returned 204.
-- Outbox and worker entrypoints connected to Redis and shut down cleanly.
-- `npm audit --omit=dev --audit-level=high` exited 0; two React Router moderate advisories remain and require a planned v7 migration.
+- Clean checkout verification passed inside Linux Node 20: clean install, syntax checks, backend/frontend/contract tests and builds.
+- MySQL 8.0.39 initialized migrations 001–007; rerunning migrations made no changes and schema verification found all five M1 tables.
+- Pilot API/frontend containers became healthy; `/health/deep` reported MySQL, Redis and local EVM healthy.
+- Frontend production bundle uses the same-origin `/api` reverse proxy; it no longer calls an unpublished host port 5000.
+- Secure runtime smoke: metrics without token returned 401, valid token returned 200, unsigned PayOS webhook returned 400, legacy providers returned `PROVIDER_DISABLED`.
+- Auth runtime smoke: attempted role injection remained `CUSTOMER/PENDING_VERIFICATION`, did not return access/refresh tokens and did not mark email verified.
+- Production dependency audits have no high/critical finding; two React Router moderate advisories remain and require a planned v7 migration.
+- Gitleaks scanned the release tree with no secrets found; documented `replace-with-*` values are narrowly allowlisted only in `.env.example`.
 
 ## External acceptance still required
 - Supply real Fuji/Amoy deployment addresses and run a confirmed on-chain lifecycle.

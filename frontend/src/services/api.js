@@ -2,6 +2,7 @@ import axios from "axios";
 
 const getApiBaseUrl = () => {
   if (import.meta.env.VITE_API_BASE_URL) return import.meta.env.VITE_API_BASE_URL;
+  if (import.meta.env.PROD) return "/api";
   const host = typeof window !== "undefined" ? window.location.hostname : "localhost";
   return `http://${host}:5000/api`;
 };

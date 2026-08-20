@@ -1,0 +1,14 @@
+title = "VietTicket secret scanning"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+
+  [[rules.allowlists]]
+  description = "Documented replacement markers are not credentials"
+  condition = "AND"
+  regexTarget = "line"
+  regexes = ['''=replace-with-[a-z0-9-]+$''']
+  paths = ['''(^|/)\.env\.example$''']

@@ -12,8 +12,9 @@ class TicketService {
    */
   async purchaseRTB(userId, { eventId, categoryId, quantity = 1, paymentMethod = "MOCK_BANK", seatId, lockToken }) {
     const { validateRuntimeConfig } = require("../config/runtime");
+    const { assertPurchasePaymentMethod } = require("./paymentProviderPolicy");
     const runtime = validateRuntimeConfig(process.env);
-    if (paymentMethod === "MOCK_BANK" && !runtime.allowMocks) throw new Error("Mock payments are disabled in pilot mode");
+    assertPurchasePaymentMethod(runtime, paymentMethod);
     const connection = await pool.getConnection();
     try {
       await connection.beginTransaction();
@@ -103,11 +104,13 @@ class TicketService {
         [orderItemId, orderId, categoryId, seatId || null, category.base_price, quantity, totalAmount]
       );
 
-      await connection.query(
-        `INSERT INTO payments (id, order_id, payment_method, transaction_id, amount, status)
-         VALUES (UUID(), ?, ?, ?, ?, ?)`,
-        [orderId, paymentMethod, "TX-" + Date.now(), totalAmount, initialStatus === "PAID" ? "SUCCESS" : "PENDING"]
-      );
+      if (paymentMethod === "MOCK_BANK") {
+        await connection.query(
+          `INSERT INTO payments (id, order_id, payment_method, transaction_id, amount, status)
+           VALUES (UUID(), ?, 'MOCK_BANK', ?, ?, 'SUCCESS')`,
+          [orderId, `DEV-MOCK-${uuidv4()}`, totalAmount]
+        );
+      }
 
       // 5. Deduct inventory
       await connection.query(

@@ -1,17 +1,21 @@
 const crypto = require("crypto");
 const { v4: uuidv4 } = require("uuid");
 const pool = require("../config/database");
-const { blockchainQueue } = require("../queue/blockchain.queue");
 const emailService = require("./email.service");
 const { validatePaymentAgainstOrder } = require("./paymentValidation");
 require("dotenv").config();
 
 class PaymentService {
+  constructor(options = {}) {
+    this.pool = options.pool || pool;
+    this.emailService = options.emailService || emailService;
+  }
+
   /**
    * Generate VietQR dynamic banking info for an order
    */
   async generateVietQRPayload(orderId, userId) {
-    const [orders] = await pool.query(
+    const [orders] = await this.pool.query(
       `SELECT o.*, e.name as event_name, e.organizer_id, u.email as user_email
        FROM orders o
        JOIN events e ON o.event_id = e.id
@@ -29,7 +33,7 @@ class PaymentService {
     let accountName = process.env.VIETQR_ACCOUNT_NAME || "BAN TO CHUC VIETTICKET";
 
     if (order.organizer_id) {
-      const [settings] = await pool.query(
+      const [settings] = await this.pool.query(
         "SELECT * FROM organizer_settings WHERE user_id = ?",
         [order.organizer_id]
       );
@@ -68,7 +72,7 @@ class PaymentService {
    * Generate VNPay Sandbox/Production Payment URL with HMAC-SHA512
    */
   async generateVNPayPaymentUrl(orderId, userId, clientIp = "127.0.0.1") {
-    const [orders] = await pool.query(
+    const [orders] = await this.pool.query(
       `SELECT o.*, e.name as event_name FROM orders o JOIN events e ON o.event_id = e.id WHERE o.id = ? AND o.user_id = ?`,
       [orderId, userId]
     );
@@ -129,8 +133,18 @@ class PaymentService {
   /**
    * Process incoming Webhook / IPN from Payment Gateway
    */
-  async processPaymentWebhook({ orderCode, transactionId, amount, currency = "VND", status = "PAID", paymentMethod = "VIETQR", signature, rawPayload }) {
-    const connection = await pool.getConnection();
+  async processPaymentWebhook({
+    orderCode,
+    transactionId,
+    amount,
+    currency = "VND",
+    status = "PAID",
+    paymentMethod = "PAYOS",
+    rawPayload,
+    rawBodyHash,
+    providerOrderCode,
+  }) {
+    const connection = await this.pool.getConnection();
     try {
       await connection.beginTransaction();
 
@@ -153,22 +167,33 @@ class PaymentService {
       validatePaymentAgainstOrder(order, { orderCode, transactionId, amount, currency, status });
 
       const idempotencyKey = `${paymentMethod}:${transactionId}`;
-      const [existingLogs] = await connection.query("SELECT processed FROM webhook_logs WHERE idempotency_key = ?", [idempotencyKey]);
-      if (existingLogs.length && existingLogs[0].processed) {
+      const payloadHash = rawBodyHash || crypto.createHash("sha256").update(JSON.stringify(rawPayload || {})).digest("hex");
+      await connection.query(
+        `INSERT IGNORE INTO webhook_receipts
+         (id, provider, idempotency_key, provider_order_code, transaction_id, payload_hash, status)
+         VALUES (UUID(), 'PAYOS', ?, ?, ?, ?, 'PROCESSING')`,
+        [idempotencyKey, String(providerOrderCode || order.payos_order_code || order.order_code), transactionId, payloadHash]
+      );
+      const [receipts] = await connection.query(
+        "SELECT status, payload_hash, response_payload FROM webhook_receipts WHERE idempotency_key = ? FOR UPDATE",
+        [idempotencyKey]
+      );
+      if (!receipts.length) throw new Error("Webhook receipt could not be claimed");
+      const receipt = receipts[0];
+      if (receipt.payload_hash !== payloadHash) throw new Error("Webhook payload does not match the original receipt");
+      if (receipt.status === "PROCESSED") {
         await connection.commit();
-        return { success: true, idempotent: true, orderId: order.id, orderCode: order.order_code, status: order.status };
-      }
-      if (!existingLogs.length) {
-        await connection.query(
-          "INSERT INTO webhook_logs (id, gateway, event_type, payload, processed, idempotency_key) VALUES (UUID(), ?, 'PAYMENT_SUCCESS', ?, 0, ?)",
-          [paymentMethod, JSON.stringify(rawPayload || {}), idempotencyKey]
-        );
+        return typeof receipt.response_payload === "string" ? JSON.parse(receipt.response_payload) : receipt.response_payload;
       }
 
       if (order.status === "PAID") {
-        await connection.query("UPDATE webhook_logs SET processed = 1 WHERE idempotency_key = ?", [idempotencyKey]);
+        const response = { success: true, idempotent: true, orderId: order.id, orderCode: order.order_code, status: "PAID" };
+        await connection.query(
+          "UPDATE webhook_receipts SET status = 'PROCESSED', response_payload = ?, processed_at = NOW() WHERE idempotency_key = ?",
+          [JSON.stringify(response), idempotencyKey]
+        );
         await connection.commit();
-        return { success: true, message: "Order was already processed successfully" };
+        return response;
       }
 
       // 1. Update Order Status
@@ -179,7 +204,7 @@ class PaymentService {
       await connection.query(
         `INSERT INTO payments (id, order_id, payment_method, transaction_id, amount, currency, status, raw_response)
          VALUES (?, ?, ?, ?, ?, 'VND', 'SUCCESS', ?)`,
-        [paymentId, order.id, paymentMethod, transactionId || ("TXN-" + Date.now()), Number(amount || order.final_amount), JSON.stringify(rawPayload || {})]
+        [paymentId, order.id, paymentMethod, transactionId, Number(amount), JSON.stringify({ payloadHash })]
       );
 
       // 3. Find created RTBs or Order Items and trigger Blockchain Minting
@@ -206,18 +231,7 @@ class PaymentService {
         );
       }
 
-      await connection.query("UPDATE webhook_logs SET processed = 1 WHERE idempotency_key = ?", [idempotencyKey]);
-      await connection.commit();
-
-      // 4. Send Confirmation Email asynchronously
-      emailService.sendOrderConfirmationEmail(order.user_email, {
-        orderCode: order.order_code,
-        eventName: order.event_name,
-        totalAmount: order.final_amount,
-        rtbId: rtbId || "RTB-PENDING",
-      }).catch((e) => console.error("[PaymentService] Email dispatch err:", e.message));
-
-      return {
+      const response = {
         success: true,
         orderId: order.id,
         orderCode: order.order_code,
@@ -225,6 +239,26 @@ class PaymentService {
         paymentId,
         rtbId,
       };
+      await connection.query(
+        "UPDATE payment_attempts SET status = 'PAID', provider_reference = ? WHERE provider = 'PAYOS' AND provider_order_code = ?",
+        [transactionId, String(providerOrderCode || order.payos_order_code)]
+      );
+      await connection.query(
+        `UPDATE webhook_receipts SET status = 'PROCESSED', payment_id = ?, response_payload = ?, processed_at = NOW()
+         WHERE idempotency_key = ?`,
+        [paymentId, JSON.stringify(response), idempotencyKey]
+      );
+      await connection.commit();
+
+      // 4. Send Confirmation Email asynchronously
+      this.emailService.sendOrderConfirmationEmail(order.user_email, {
+        orderCode: order.order_code,
+        eventName: order.event_name,
+        totalAmount: order.final_amount,
+        rtbId: rtbId || "RTB-PENDING",
+      }).catch((e) => console.error("[PaymentService] Email dispatch err:", e.message));
+
+      return response;
     } catch (err) {
       await connection.rollback();
       throw err;
@@ -234,4 +268,7 @@ class PaymentService {
   }
 }
 
-module.exports = new PaymentService();
+const paymentService = new PaymentService();
+
+module.exports = paymentService;
+module.exports.PaymentService = PaymentService;

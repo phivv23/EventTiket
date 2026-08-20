@@ -10,6 +10,13 @@ export function AuthProvider({ children }) {
   });
   const [loading, setLoading] = useState(true);
 
+  const clearSession = () => {
+    localStorage.removeItem("vietticket_token");
+    localStorage.removeItem("vietticket_refresh_token");
+    localStorage.removeItem("vietticket_user");
+    setUser(null);
+  };
+
   useEffect(() => {
     async function checkAuth() {
       const token = localStorage.getItem("vietticket_token");
@@ -19,7 +26,7 @@ export function AuthProvider({ children }) {
           setUser(res.data);
           localStorage.setItem("vietticket_user", JSON.stringify(res.data));
         } catch (_) {
-          logout();
+          clearSession();
         }
       }
       setLoading(false);
@@ -38,22 +45,18 @@ export function AuthProvider({ children }) {
     return res.data.user;
   };
 
-  const register = async ({ email, password, fullName, phone, role = "CUSTOMER" }) => {
-    const res = await api.post("/auth/register", { email, password, fullName, phone, role });
-    localStorage.setItem("vietticket_token", res.data.token);
-    if (res.data.refreshToken) {
-      localStorage.setItem("vietticket_refresh_token", res.data.refreshToken);
-    }
-    localStorage.setItem("vietticket_user", JSON.stringify(res.data.user));
-    setUser(res.data.user);
-    return res.data.user;
+  const register = async ({ email, password, fullName, phone }) => {
+    const res = await api.post("/auth/register", { email, password, fullName, phone });
+    return res.data;
   };
 
-  const logout = () => {
-    localStorage.removeItem("vietticket_token");
-    localStorage.removeItem("vietticket_refresh_token");
-    localStorage.removeItem("vietticket_user");
-    setUser(null);
+  const logout = async () => {
+    const refreshToken = localStorage.getItem("vietticket_refresh_token");
+    try {
+      if (refreshToken) await api.post("/auth/logout", { refreshToken });
+    } finally {
+      clearSession();
+    }
   };
 
   return (

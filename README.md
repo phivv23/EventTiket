@@ -132,12 +132,22 @@ dependency audit và cấu hình Docker. E2E sandbox, chaos, concurrency,
 backup/restore và kiểm thử thiết bị tại cổng vẫn là acceptance gate bắt buộc.
 
 ```bash
-npm ci
-node --test backend/test/*.test.js
+npm ci --prefix backend
+npm ci --prefix frontend
+npm ci --prefix contracts
+npm --prefix backend test
 npm --prefix frontend run build
+npm --prefix contracts run compile
 npm --prefix contracts test
 docker compose --env-file .env.pilot -f docker-compose.prod.yml config
 ```
 
+M1 đã bổ sung PayOS-only trong secure mode, webhook idempotency, xác minh email,
+reset mật khẩu, refresh-session rotation/revoke, role assignment có audit,
+Redis rate limit dùng chung và migration có checksum/lock. Các thay đổi này mới
+đủ cho gate kỹ thuật nội bộ; vẫn phải chạy PayOS sandbox, SMTP thật và E2E trên
+môi trường pilot trước khi nhận tiền thật.
+
 Xem [Pilot runbook](docs/PILOT_RUNBOOK.md) và
-[quy trình backup/restore](docs/BACKUP_RESTORE.md) trước khi triển khai.
+[quy trình backup/restore](docs/BACKUP_RESTORE.md) trước khi triển khai. Chi tiết
+M1 nằm tại [M1 release notes](docs/M1_RELEASE_NOTES.md).

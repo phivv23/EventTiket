@@ -4,6 +4,8 @@ const { v4: uuidv4 } = require("uuid");
 const { ethers } = require("ethers");
 const pool = require("../config/database");
 const { encryptSecret } = require("../security/secretEncryption");
+const accountSecurityService = require("./accountSecurity.service");
+const { createHttpError } = require("../utils/httpError");
 require("dotenv").config();
 
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -13,16 +15,27 @@ const JWT_EXPIRES_IN = process.env.JWT_ACCESS_EXPIRES_IN || process.env.JWT_EXPI
 const JWT_REFRESH_EXPIRES_IN = process.env.JWT_REFRESH_EXPIRES_IN || "30d";
 
 class AuthService {
-  async generateTokens({ userId, email, role, walletAddress }, connection = pool) {
-    const token = jwt.sign(
+  constructor(options = {}) {
+    this.pool = options.pool || pool;
+    this.bcrypt = options.bcrypt || bcrypt;
+    this.jwt = options.jwt || jwt;
+    this.ethers = options.ethers || ethers;
+    this.encryptSecret = options.encryptSecret || encryptSecret;
+    this.accountSecurityService = options.accountSecurityService || accountSecurityService;
+    this.jwtAccessSecret = options.jwtAccessSecret || JWT_ACCESS_SECRET;
+    this.jwtRefreshSecret = options.jwtRefreshSecret || JWT_REFRESH_SECRET;
+  }
+
+  async generateTokens({ userId, email, role, walletAddress }, connection = this.pool) {
+    const token = this.jwt.sign(
       { userId, email, role, walletAddress },
-      JWT_ACCESS_SECRET,
+      this.jwtAccessSecret,
       { expiresIn: JWT_EXPIRES_IN }
     );
     const sessionId = uuidv4();
-    const refreshToken = jwt.sign(
+    const refreshToken = this.jwt.sign(
       { userId, type: "refresh", sessionId },
-      JWT_REFRESH_SECRET,
+      this.jwtRefreshSecret,
       { expiresIn: JWT_REFRESH_EXPIRES_IN }
     );
     const refreshHash = require("crypto").createHash("sha256").update(refreshToken).digest("hex");
@@ -36,25 +49,25 @@ class AuthService {
 
   async register({ email, password, fullName, phone, role }) {
     // Check if user exists
-    const [existing] = await pool.query("SELECT id FROM users WHERE email = ?", [email]);
+    const [existing] = await this.pool.query("SELECT id FROM users WHERE email = ?", [email]);
     if (existing.length > 0) {
-      throw new Error("Email already registered");
+      throw createHttpError(409, "Email already registered", "EMAIL_ALREADY_REGISTERED");
     }
 
     const userId = "usr-" + uuidv4().slice(0, 8);
-    const passwordHash = await bcrypt.hash(password, 12);
+    const passwordHash = await this.bcrypt.hash(password, 12);
 
     // Create custodial wallet and encrypt its private key
-    const randomWallet = ethers.Wallet.createRandom();
+    const randomWallet = this.ethers.Wallet.createRandom();
     const walletId = "wal-" + uuidv4().slice(0, 8);
-    const encryptedPrivateKey = encryptSecret(randomWallet.privateKey, "wallet");
+    const encryptedPrivateKey = this.encryptSecret(randomWallet.privateKey, "wallet");
 
-    const connection = await pool.getConnection();
+    const connection = await this.pool.getConnection();
     try {
       await connection.beginTransaction();
 
       await connection.query(
-        "INSERT INTO users (id, email, password_hash, full_name, phone, role, status, email_verified) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 1)",
+        "INSERT INTO users (id, email, password_hash, full_name, phone, role, status, email_verified) VALUES (?, ?, ?, ?, ?, ?, 'PENDING_VERIFICATION', 0)",
         [userId, email, passwordHash, fullName, phone, "CUSTOMER"]
       );
 
@@ -65,17 +78,17 @@ class AuthService {
 
       await connection.commit();
 
-      const tokens = await this.generateTokens({
-        userId,
-        email,
-        role: "CUSTOMER",
-        walletAddress: randomWallet.address,
-      }, connection);
+      let verificationDelivery = true;
+      try {
+        await this.accountSecurityService.createEmailVerificationToken({ userId, email }, connection);
+      } catch {
+        verificationDelivery = false;
+      }
 
       return {
         user: { id: userId, email, fullName, role: "CUSTOMER", walletAddress: randomWallet.address },
-        token: tokens.token,
-        refreshToken: tokens.refreshToken,
+        verificationRequired: true,
+        verificationDelivery,
       };
     } catch (err) {
       await connection.rollback();
@@ -89,21 +102,24 @@ class AuthService {
     const email = typeof emailOrData === "object" ? emailOrData.email : emailOrData;
     const password = typeof emailOrData === "object" ? emailOrData.password : optionalPassword;
 
-    const [users] = await pool.query(
+    const [users] = await this.pool.query(
       "SELECT u.*, w.address as wallet_address FROM users u LEFT JOIN wallets w ON u.id = w.user_id WHERE u.email = ?",
       [email]
     );
 
     if (users.length === 0) {
-      throw new Error("Invalid email or password");
+      throw createHttpError(401, "Invalid email or password", "INVALID_CREDENTIALS");
     }
 
     const user = users[0];
-    if (user.status !== "ACTIVE") throw new Error("Account is inactive");
-    const isMatch = await bcrypt.compare(password, user.password_hash);
+    const isMatch = await this.bcrypt.compare(password, user.password_hash);
     if (!isMatch) {
-      throw new Error("Invalid email or password");
+      throw createHttpError(401, "Invalid email or password", "INVALID_CREDENTIALS");
     }
+    if (user.status === "PENDING_VERIFICATION") {
+      throw createHttpError(403, "Email verification is required", "EMAIL_VERIFICATION_REQUIRED");
+    }
+    if (user.status !== "ACTIVE") throw createHttpError(403, "Account is inactive", "ACCOUNT_INACTIVE");
 
     const tokens = await this.generateTokens({
       userId: user.id,
@@ -132,7 +148,7 @@ class AuthService {
 
     let decoded;
     try {
-      decoded = jwt.verify(refreshToken, JWT_REFRESH_SECRET);
+      decoded = this.jwt.verify(refreshToken, this.jwtRefreshSecret);
     } catch (err) {
       throw new Error("Invalid or expired refresh token");
     }
@@ -142,7 +158,7 @@ class AuthService {
     }
 
     const tokenHash = require("crypto").createHash("sha256").update(refreshToken).digest("hex");
-    const connection = await pool.getConnection();
+    const connection = await this.pool.getConnection();
     try {
       await connection.beginTransaction();
       const [sessions] = await connection.query(
@@ -180,17 +196,26 @@ class AuthService {
     }
   }
 
-  async logout(userId, refreshToken) {
-    if (!refreshToken) return;
+  async logout(refreshToken) {
+    if (!refreshToken) return false;
+    let decoded;
+    try {
+      decoded = this.jwt.verify(refreshToken, this.jwtRefreshSecret);
+    } catch {
+      return false;
+    }
+    if (decoded.type !== "refresh" || !decoded.userId || !decoded.sessionId) return false;
     const tokenHash = require("crypto").createHash("sha256").update(refreshToken).digest("hex");
-    await pool.query(
-      "UPDATE refresh_sessions SET revoked_at = NOW() WHERE user_id = ? AND token_hash = ? AND revoked_at IS NULL",
-      [userId, tokenHash]
+    const [result] = await this.pool.query(
+      `UPDATE refresh_sessions SET revoked_at = NOW()
+       WHERE id = ? AND user_id = ? AND token_hash = ? AND revoked_at IS NULL`,
+      [decoded.sessionId, decoded.userId, tokenHash]
     );
+    return Number(result.affectedRows || 0) > 0;
   }
 
   async getProfile(userId) {
-    const [users] = await pool.query(
+    const [users] = await this.pool.query(
       "SELECT u.id, u.email, u.full_name, u.phone, u.role, u.status, w.address as wallet_address, w.wallet_type FROM users u LEFT JOIN wallets w ON u.id = w.user_id WHERE u.id = ?",
       [userId]
     );
@@ -212,7 +237,7 @@ class AuthService {
 
   async getHouseholdInfo(userId) {
     // Check if user is head or member of any household
-    const [households] = await pool.query(
+    const [households] = await this.pool.query(
       `SELECT h.*, u.full_name as head_name, u.email as head_email
        FROM households h
        JOIN users u ON h.head_user_id = u.id
@@ -232,7 +257,7 @@ class AuthService {
     }
 
     const household = households[0];
-    const [members] = await pool.query(
+    const [members] = await this.pool.query(
       `SELECT hm.*, u.full_name, u.email, u.phone
        FROM household_members hm
        JOIN users u ON hm.user_id = u.id
@@ -242,7 +267,7 @@ class AuthService {
 
     // Calculate household total purchases
     const userIds = [household.head_user_id, ...members.map((m) => m.user_id)];
-    const [purchases] = await pool.query(
+    const [purchases] = await this.pool.query(
       `SELECT COUNT(*) as total_bought
        FROM orders
        WHERE user_id IN (?) AND status IN ('PAID', 'PENDING')`,
@@ -263,11 +288,14 @@ class AuthService {
   }
 
   async getAllUsers() {
-    const [users] = await pool.query(
+    const [users] = await this.pool.query(
       "SELECT u.id, u.email, u.full_name, u.role, w.address as wallet_address FROM users u LEFT JOIN wallets w ON u.id = w.user_id ORDER BY u.created_at ASC"
     );
     return users;
   }
 }
 
-module.exports = new AuthService();
+const authService = new AuthService();
+
+module.exports = authService;
+module.exports.AuthService = AuthService;

@@ -37,7 +37,7 @@ export default function EventDetailPage() {
   const [event, setEvent] = useState(null);
   const [selectedCategory, setSelectedCategory] = useState(null);
   const [quantity, setQuantity] = useState(1);
-  const [paymentMethod, setPaymentMethod] = useState("PAYOS"); // "PAYOS" | "VIETQR"
+  const paymentMethod = "PAYOS";
   const [loading, setLoading] = useState(true);
   const [purchasing, setPurchasing] = useState(false);
   const [error, setError] = useState(null);
@@ -266,29 +266,9 @@ export default function EventDetailPage() {
 
       const orderData = res.data;
 
-      // 2. Fetch Payment Payload (PayOS or direct VietQR)
-      if (paymentMethod === "PAYOS") {
-        try {
-          const payosRes = await api.get(`/payments/${orderData.orderId}/payos`);
-          setPaymentData({
-            ...payosRes.data,
-            isPayOS: true,
-          });
-        } catch (_) {
-          // Fallback to VietQR
-          const qrRes = await api.get(`/payments/${orderData.orderId}/vietqr`);
-          setPaymentData({
-            ...qrRes.data,
-            isPayOS: false,
-          });
-        }
-      } else {
-        const qrRes = await api.get(`/payments/${orderData.orderId}/vietqr`);
-        setPaymentData({
-          ...qrRes.data,
-          isPayOS: false,
-        });
-      }
+      // 2. Pilot/production uses verified PayOS only; no manual-bank fallback.
+      const payosRes = await api.get(`/payments/${orderData.orderId}/payos`);
+      setPaymentData({ ...payosRes.data, isPayOS: true });
 
       setShowPaymentModal(true);
       setSuccessData(orderData);
@@ -562,35 +542,11 @@ export default function EventDetailPage() {
                 {/* Payment Gateway Selection */}
                 <div className="space-y-2">
                   <label className="text-xs font-semibold text-slate-300">Phương thức thanh toán:</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setPaymentMethod("PAYOS")}
-                      className={`p-3 rounded-2xl border text-xs font-semibold flex flex-col items-center justify-center gap-1 transition-all ${
-                        paymentMethod === "PAYOS"
-                          ? "bg-violet-600/20 border-violet-500 text-white shadow-md shadow-violet-600/20"
-                          : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
-                      }`}
-                    >
-                      <div className="flex items-center gap-1 text-violet-400 font-bold">
-                        <Zap className="w-3.5 h-3.5" /> PayOS
-                      </div>
-                      <span className="text-[10px] text-slate-400">Tự động 1s</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPaymentMethod("VIETQR")}
-                      className={`p-3 rounded-2xl border text-xs font-semibold flex flex-col items-center justify-center gap-1 transition-all ${
-                        paymentMethod === "VIETQR"
-                          ? "bg-indigo-600/20 border-indigo-500 text-white shadow-md shadow-indigo-600/20"
-                          : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
-                      }`}
-                    >
-                      <div className="flex items-center gap-1 text-indigo-400 font-bold">
-                        <QrCode className="w-3.5 h-3.5" /> VietQR
-                      </div>
-                      <span className="text-[10px] text-slate-400">Napas247</span>
-                    </button>
+                  <div className="rounded-2xl border border-violet-500/50 bg-violet-600/10 p-3 text-xs">
+                    <div className="flex items-center gap-2 font-bold text-violet-300">
+                      <Zap className="w-4 h-4" /> PayOS xác minh tự động
+                    </div>
+                    <p className="mt-1 text-[11px] text-slate-400">Đơn chỉ được cấp vé sau khi webhook PayOS hợp lệ được đối soát.</p>
                   </div>
                 </div>
 
@@ -618,7 +574,7 @@ export default function EventDetailPage() {
                   className="w-full py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/30 transition-all hover:scale-[1.02]"
                 >
                   <ShoppingCart className="w-4 h-4" />
-                  {purchasing ? "Đang khởi tạo đơn hàng..." : paymentMethod === "PAYOS" ? "Thanh toán qua PayOS (Tự động 1s)" : "Thanh toán VietQR Napas247"}
+                  {purchasing ? "Đang khởi tạo đơn hàng..." : "Thanh toán qua PayOS"}
                 </button>
               </div>
             )}

@@ -18,34 +18,99 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v5
         with:
           node-version: 20
           cache: npm
-      - run: npm ci
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+            contracts/package-lock.json
+      - name: Clean workspace installs
+        run: |
+          npm ci --prefix backend
+          npm ci --prefix frontend
+          npm ci --prefix contracts
+      - name: Backend syntax check
+        run: find backend/src database/scripts -name '*.js' -print0 | xargs -0 -n1 node --check
       - name: Backend tests
-        run: node --test backend/test/*.test.js
+        run: npm --prefix backend test
       - name: Frontend build
         run: npm --prefix frontend run build
+      - name: Contract compile
+        run: npm --prefix contracts run compile
       - name: Contract tests
         run: npm --prefix contracts test
+
+  migration-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.0.39
+        env:
+          MYSQL_ROOT_PASSWORD: test-password
+          MYSQL_DATABASE: vietticket_db
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -ptest-password --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_USER: root
+      DB_PASSWORD: test-password
+      DB_NAME: vietticket_db
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --prefix backend
+      - name: Apply migrations twice
+        run: |
+          node database/scripts/migrate.js
+          node database/scripts/migrate.js
+      - name: Verify M1 schema and history
+        run: node database/scripts/verifyMigration.js
 
   dependency-audit:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v5
         with:
           node-version: 20
-      - run: npm audit --omit=dev --audit-level=high
+      - name: Production dependency audit
+        run: |
+          npm audit --prefix backend --omit=dev --audit-level=high
+          npm audit --prefix frontend --omit=dev --audit-level=high
+          npm audit --prefix contracts --omit=dev --audit-level=high
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
 
   docker-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Create non-secret validation environment
         run: |
           cp .env.example .env.pilot
@@ -57,6 +122,9 @@ jobs:
       - name: Smoke infrastructure containers
         run: |
           docker compose --env-file .env.pilot -f docker-compose.prod.yml up -d --wait mysql redis
+          docker compose --env-file .env.pilot -f docker-compose.prod.yml run --rm migration
+          docker compose --env-file .env.pilot -f docker-compose.prod.yml up -d --wait backend-api frontend
+          docker compose --env-file .env.pilot -f docker-compose.prod.yml exec -T backend-api wget --no-verbose --tries=1 --spider http://127.0.0.1:5000/health
           docker compose --env-file .env.pilot -f docker-compose.prod.yml ps
       - name: Logs on failure
         if: failure()

@@ -10,8 +10,11 @@ services:
       - "3308:3306"
     volumes:
       - mysql_data:/var/lib/mysql
-      - ./database/migrations:/docker-entrypoint-initdb.d
-      - ./database/seeds:/docker-entrypoint-initdb.d/seeds
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -prootpassword --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
     networks:
       - vietticket-net
 
@@ -37,10 +40,27 @@ services:
     networks:
       - vietticket-net
 
+  migration:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["node", "database/scripts/migrate.js"]
+    environment:
+      - DB_HOST=mysql
+      - DB_PORT=3306
+      - DB_USER=root
+      - DB_PASSWORD=rootpassword
+      - DB_NAME=vietticket_db
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - vietticket-net
+
   backend:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     container_name: vietticket-backend
     restart: always
     environment:
@@ -56,9 +76,12 @@ services:
     ports:
       - "5000:5000"
     depends_on:
-      - mysql
-      - redis
-      - hardhat
+      migration:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+      hardhat:
+        condition: service_started
     networks:
       - vietticket-net
 

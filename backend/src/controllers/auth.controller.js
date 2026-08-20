@@ -1,13 +1,14 @@
 const authService = require("../services/auth.service");
+const accountSecurityService = require("../services/accountSecurity.service");
 
 class AuthController {
   async register(req, res, next) {
     try {
-      const { email, password, fullName, phone, role } = req.body;
+      const { email, password, fullName, phone } = req.body;
       if (!email || !password || !fullName) {
         return res.status(400).json({ success: false, message: "Missing required fields" });
       }
-      const data = await authService.register({ email, password, fullName, phone, role });
+      const data = await authService.register({ email, password, fullName, phone });
       res.status(201).json({ success: true, data });
     } catch (err) {
       next(err);
@@ -42,7 +43,7 @@ class AuthController {
 
   async logout(req, res, next) {
     try {
-      await authService.logout(req.user.userId, req.body.refreshToken);
+      await authService.logout(req.body.refreshToken);
       res.status(204).end();
     } catch (err) {
       next(err);
@@ -70,6 +71,69 @@ class AuthController {
   async getAllUsers(req, res, next) {
     try {
       const data = await authService.getAllUsers();
+      res.json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async verifyEmail(req, res, next) {
+    try {
+      const data = await accountSecurityService.verifyEmail(req.body.token);
+      res.json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async resendVerification(req, res, next) {
+    try {
+      await accountSecurityService.requestEmailVerification(req.body.email);
+      res.json({ success: true, data: { accepted: true } });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async forgotPassword(req, res, next) {
+    try {
+      await accountSecurityService.requestPasswordReset(req.body.email);
+      res.json({ success: true, data: { accepted: true } });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async resetPassword(req, res, next) {
+    try {
+      const data = await accountSecurityService.resetPassword(req.body.token, req.body.password);
+      res.json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async revokeAllSessions(req, res, next) {
+    try {
+      const data = await accountSecurityService.revokeAllSessions(req.user.userId, {
+        requestId: req.requestId,
+        ipAddress: req.ip,
+      });
+      res.json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async updateUserRole(req, res, next) {
+    try {
+      const data = await accountSecurityService.updateUserRole({
+        actorUserId: req.user.userId,
+        targetUserId: req.params.userId,
+        role: req.body.role,
+        requestId: req.requestId,
+        ipAddress: req.ip,
+      });
       res.json({ success: true, data });
     } catch (err) {
       next(err);

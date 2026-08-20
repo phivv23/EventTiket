@@ -1,10 +1,20 @@
 const { PayOS } = require("@payos/node");
+const crypto = require("node:crypto");
 const pool = require("../config/database");
 const logger = require("../utils/logger");
 const { validateRuntimeConfig } = require("../config/runtime");
 const { decryptSecret } = require("../security/secretEncryption");
+const paymentService = require("./payment.service");
+const { normalizePayOSWebhookData } = require("./payosWebhookValidation");
+const { createHttpError } = require("../utils/httpError");
 
 class PayOSService {
+  constructor(options = {}) {
+    this.pool = options.pool || pool;
+    this.paymentService = options.paymentService || paymentService;
+    this.PayOS = options.PayOS || PayOS;
+  }
+
   /**
    * Get PayOS Instance for System or Specific Organizer
    */
@@ -14,7 +24,7 @@ class PayOSService {
     let checksumKey = process.env.PAYOS_CHECKSUM_KEY;
 
     if (organizerUserId) {
-      const [settings] = await pool.query(
+      const [settings] = await this.pool.query(
         "SELECT payos_client_id, payos_api_key, payos_checksum_key FROM organizer_settings WHERE user_id = ?",
         [organizerUserId]
       );
@@ -30,7 +40,7 @@ class PayOSService {
 
     if (isLive) {
       try {
-        client = new PayOS({ clientId, apiKey, checksumKey });
+        client = new this.PayOS({ clientId, apiKey, checksumKey });
       } catch (e) {
         logger.warn(`[PayOSService] Initialization warning: ${e.message}`);
       }
@@ -49,7 +59,7 @@ class PayOSService {
    * Create PayOS Payment Link for an Order
    */
   async createPaymentLink(orderId, userId, baseUrl = "http://localhost:3000") {
-    const [orders] = await pool.query(
+    const [orders] = await this.pool.query(
       `SELECT o.*, e.name as event_name, e.organizer_id, u.email as user_email, u.full_name as user_name
        FROM orders o
        JOIN events e ON o.event_id = e.id
@@ -65,13 +75,13 @@ class PayOSService {
     const numericMatch = String(order.order_code).replace(/\D/g, "");
     const orderCodeInt = Number(numericMatch.slice(-15));
     if (!Number.isSafeInteger(orderCodeInt) || orderCodeInt <= 0) throw new Error("Order code is not PayOS-compatible");
-    await pool.query("UPDATE orders SET payos_order_code = ? WHERE id = ? AND payos_order_code IS NULL", [String(orderCodeInt), order.id]);
+    await this.pool.query("UPDATE orders SET payos_order_code = ? WHERE id = ? AND payos_order_code IS NULL", [String(orderCodeInt), order.id]);
     const amount = Number(order.final_amount);
     const description = `VTK ${order.order_code}`.slice(0, 25);
     const returnUrl = process.env.PAYOS_RETURN_URL || `${baseUrl}/my-tickets?status=success&orderCode=${order.order_code}`;
     const cancelUrl = process.env.PAYOS_CANCEL_URL || `${baseUrl}/events/${order.event_id}?status=cancelled&orderCode=${order.order_code}`;
 
-    const [items] = await pool.query(
+    const [items] = await this.pool.query(
       `SELECT oi.*, tc.name as category_name
        FROM order_items oi
        JOIN ticket_categories tc ON oi.category_id = tc.id
@@ -86,6 +96,12 @@ class PayOSService {
     }));
 
     const { client, isLive } = await this.getPayOSClient(order.organizer_id);
+    await this.pool.query(
+      `INSERT INTO payment_attempts (id, order_id, provider, provider_order_code, amount, currency, status, expires_at)
+       VALUES (UUID(), ?, 'PAYOS', ?, ?, 'VND', 'CREATED', ?)
+       ON DUPLICATE KEY UPDATE amount = VALUES(amount), expires_at = VALUES(expires_at), updated_at = NOW()`,
+      [order.id, String(orderCodeInt), amount, order.expires_at]
+    );
 
     if (isLive && client && client.paymentRequests) {
       try {
@@ -108,6 +124,11 @@ class PayOSService {
         ]);
 
         logger.info(`[PayOSService] Live payment link created for order ${order.order_code} (Link ID: ${paymentLinkRes.paymentLinkId})`);
+        await this.pool.query(
+          `UPDATE payment_attempts SET status = 'PENDING', provider_reference = ?, checkout_url = ?
+           WHERE provider = 'PAYOS' AND provider_order_code = ?`,
+          [String(paymentLinkRes.paymentLinkId || ""), paymentLinkRes.checkoutUrl || null, String(orderCodeInt)]
+        );
 
         return {
           success: true,
@@ -126,6 +147,10 @@ class PayOSService {
         };
       } catch (err) {
         logger.warn(`[PayOSService] PayOS API call failed: ${err.message}`);
+        await this.pool.query(
+          "UPDATE payment_attempts SET status = 'FAILED' WHERE provider = 'PAYOS' AND provider_order_code = ?",
+          [String(orderCodeInt)]
+        );
         if (!validateRuntimeConfig(process.env).allowMocks) throw new Error("PayOS is temporarily unavailable");
       }
     }
@@ -140,6 +165,11 @@ class PayOSService {
     const mockCheckoutUrl = `https://pay.payos.vn/web/demo_${orderCodeInt}`;
 
     logger.info(`[PayOSService] Running in standard VietQR/PayOS mode for order ${order.order_code}`);
+    await this.pool.query(
+      `UPDATE payment_attempts SET status = 'PENDING', provider_reference = ?, checkout_url = ?
+       WHERE provider = 'PAYOS' AND provider_order_code = ?`,
+      [`payos-sim-${orderCodeInt}`, mockCheckoutUrl, String(orderCodeInt)]
+    );
 
     return {
       success: true,
@@ -161,48 +191,53 @@ class PayOSService {
   /**
    * Verify and process PayOS Webhook Data
    */
-  async processPayOSWebhook(webhookPayload) {
+  async processPayOSWebhook(webhookPayload, rawBody) {
+    const runtime = validateRuntimeConfig(process.env);
+    if (runtime.secureMode && (!Buffer.isBuffer(rawBody) || rawBody.length === 0)) {
+      throw createHttpError(400, "PayOS webhook raw body is required", "INVALID_PAYOS_WEBHOOK");
+    }
     const { client, isLive } = await this.getPayOSClient();
 
     let verifiedData = null;
 
     if (isLive && client && client.webhooks && webhookPayload?.data) {
       try {
-        verifiedData = client.webhooks.verify(webhookPayload);
+        verifiedData = await client.webhooks.verify(webhookPayload);
         logger.info(`[PayOSService] Verified genuine PayOS webhook for orderCode: ${verifiedData?.orderCode || verifiedData?.data?.orderCode}`);
       } catch (err) {
         logger.error(`[PayOSService] Webhook signature verification FAILED: ${err.message}. Rejecting payload.`);
-        throw new Error("PayOS webhook signature verification failed");
+        throw createHttpError(400, "PayOS webhook signature verification failed", "INVALID_PAYOS_SIGNATURE");
       }
     } else if (isLive) {
       // If live mode but missing webhook verifier or data, reject
       logger.error("[PayOSService] Live mode but webhook payload is missing required data for verification.");
-      throw new Error("PayOS webhook payload missing verification data");
+      throw createHttpError(400, "PayOS webhook payload missing verification data", "INVALID_PAYOS_WEBHOOK");
     }
 
     const data = verifiedData?.data || verifiedData || webhookPayload?.data || webhookPayload;
-    const orderCodeNum = data.orderCode || data.order_code;
-    const transactionId = data.reference || data.paymentLinkId || `PAYOS-TX-${Date.now()}`;
-    const amount = Number(data.amount || 0);
+    const normalized = normalizePayOSWebhookData(data);
+    const rawBodyHash = crypto.createHash("sha256")
+      .update(Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(JSON.stringify(webhookPayload || {})))
+      .digest("hex");
 
-    // Find order matching numeric order code or string format
-    const [orders] = await pool.query("SELECT * FROM orders WHERE payos_order_code = ?", [String(orderCodeNum)]);
+    const [orders] = await this.pool.query("SELECT * FROM orders WHERE payos_order_code = ?", [normalized.providerOrderCode]);
 
     if (orders.length === 0) {
-      throw new Error(`Order with PayOS code ${orderCodeNum} not found`);
+      throw createHttpError(404, `Order with PayOS code ${normalized.providerOrderCode} not found`, "PAYMENT_ORDER_NOT_FOUND");
     }
 
     const order = orders[0];
-    const paymentService = require("./payment.service");
 
-    return await paymentService.processPaymentWebhook({
+    return this.paymentService.processPaymentWebhook({
       orderCode: order.order_code,
-      transactionId,
-      amount: amount || Number(order.final_amount),
-      currency: data.currency || "VND",
-      status: data.code === "00" || data.status === "PAID" ? "PAID" : data.status,
+      transactionId: normalized.transactionId,
+      amount: normalized.amount,
+      currency: normalized.currency,
+      status: normalized.status,
       paymentMethod: "PAYOS",
       rawPayload: webhookPayload,
+      rawBodyHash,
+      providerOrderCode: normalized.providerOrderCode,
     });
   }
 
@@ -226,4 +261,7 @@ class PayOSService {
   }
 }
 
-module.exports = new PayOSService();
+const payosService = new PayOSService();
+
+module.exports = payosService;
+module.exports.PayOSService = PayOSService;

@@ -6,6 +6,9 @@ const rateLimit = require("express-rate-limit");
 const crypto = require("crypto");
 const { validateRuntimeConfig } = require("./config/runtime");
 const { errorHandler } = require("./middlewares/error.middleware");
+const { createObservabilityGuard } = require("./middlewares/observability.middleware");
+const { RedisRateLimitStore } = require("./middlewares/redisRateLimitStore");
+const { buildAccountRateLimitKey } = require("./middlewares/accountRateLimitKey");
 
 // Routes
 const authRoutes = require("./routes/auth.routes");
@@ -14,15 +17,23 @@ const ticketRoutes = require("./routes/tickets.routes");
 const marketplaceRoutes = require("./routes/marketplace.routes");
 const checkinRoutes = require("./routes/checkin.routes");
 const organizerRoutes = require("./routes/organizer.routes");
-const paymentRoutes = require("./routes/payment.routes");
+const { createPaymentRouter } = require("./routes/payment.routes");
+const paymentController = require("./controllers/payment.controller");
+const { authenticate } = require("./middlewares/auth.middleware");
 const waitingRoomRoutes = require("./routes/waitingRoom.routes");
 
 const app = express();
 const runtime = validateRuntimeConfig(process.env);
 const metrics = { requests: 0, errors: 0, startedAt: Date.now() };
+const redis = require("./config/redis");
+const observabilityGuard = createObservabilityGuard({ secureMode: runtime.secureMode, token: runtime.observabilityToken });
+
+function sharedRateLimitStore(prefix) {
+  return runtime.secureMode ? new RedisRateLimitStore({ redis, prefix: `rate-limit:${prefix}:` }) : undefined;
+}
 
 // Security Middlewares
-app.set("trust proxy", 1);
+app.set("trust proxy", runtime.trustProxy);
 app.use(helmet({ contentSecurityPolicy: runtime.secureMode ? undefined : false }));
 app.use(cors({
   origin(origin, callback) {
@@ -46,15 +57,30 @@ app.use(morgan(runtime.secureMode ? "combined" : "dev"));
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 300,
+  store: sharedRateLimitStore("api"),
+  standardHeaders: true,
+  legacyHeaders: false,
   message: { success: false, message: "Too many requests, please try again later." },
 });
 app.use("/api/", limiter);
-const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false });
-const criticalLimiter = rateLimit({ windowMs: 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false });
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  keyGenerator: buildAccountRateLimitKey,
+  store: sharedRateLimitStore("auth"),
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+const criticalLimiter = rateLimit({ windowMs: 60 * 1000, max: 30, store: sharedRateLimitStore("critical"), standardHeaders: true, legacyHeaders: false });
 app.use("/api/auth/login", authLimiter);
 app.use("/api/auth/register", authLimiter);
+app.use("/api/auth/forgot-password", authLimiter);
+app.use("/api/auth/reset-password", authLimiter);
+app.use("/api/auth/resend-verification", authLimiter);
+app.use("/api/auth/logout", authLimiter);
 app.use("/api/tickets/purchase-rtb", criticalLimiter);
 app.use("/api/checkins/verify", criticalLimiter);
+app.use("/api/payments/payos-webhook", criticalLimiter);
 
 // Health & Metrics check
 app.get("/health", (req, res) => {
@@ -72,7 +98,7 @@ app.get("/ready", async (req, res) => {
   }
 });
 
-app.get("/health/deep", async (req, res) => {
+app.get("/health/deep", observabilityGuard, async (req, res) => {
   const pool = require("./config/database");
   const redis = require("./config/redis");
   const { provider } = require("./blockchain/contracts");
@@ -92,7 +118,7 @@ app.get("/health/deep", async (req, res) => {
     const [rows] = await pool.query("SELECT 1 as ping");
     results.services.mysql = { status: "healthy", ping: rows[0].ping === 1 };
   } catch (err) {
-    results.services.mysql = { status: "unhealthy", error: err.message };
+    results.services.mysql = { status: "unhealthy" };
     results.status = "degraded";
   }
 
@@ -101,7 +127,7 @@ app.get("/health/deep", async (req, res) => {
     const pong = await redis.ping();
     results.services.redis = { status: "healthy", ping: pong === "PONG" };
   } catch (err) {
-    results.services.redis = { status: "unhealthy", error: err.message };
+    results.services.redis = { status: "unhealthy" };
     results.status = "degraded";
   }
 
@@ -111,10 +137,10 @@ app.get("/health/deep", async (req, res) => {
       const blockNumber = await provider.getBlockNumber();
       results.services.blockchain = { status: "healthy", currentBlock: blockNumber };
     } else {
-      results.services.blockchain = { status: "unhealthy", error: "Provider not initialized" };
+      results.services.blockchain = { status: "unhealthy" };
     }
   } catch (err) {
-    results.services.blockchain = { status: "unhealthy", error: err.message };
+    results.services.blockchain = { status: "unhealthy" };
     results.status = "degraded";
   }
 
@@ -122,7 +148,7 @@ app.get("/health/deep", async (req, res) => {
   res.status(statusCode).json(results);
 });
 
-app.get("/metrics", async (req, res) => {
+app.get("/metrics", observabilityGuard, async (req, res) => {
   const memoryUsage = process.memoryUsage();
   let pendingOutbox = 0;
   try {
@@ -146,7 +172,7 @@ app.use("/api/tickets", ticketRoutes);
 app.use("/api/marketplace", marketplaceRoutes);
 app.use("/api/checkins", checkinRoutes);
 app.use("/api/organizer", organizerRoutes);
-app.use("/api/payments", paymentRoutes);
+app.use("/api/payments", createPaymentRouter({ secureMode: runtime.secureMode, paymentController, authenticate }));
 app.use("/api/waiting-room", waitingRoomRoutes);
 
 // Error Handler

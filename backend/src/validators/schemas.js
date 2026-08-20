@@ -17,6 +17,23 @@ const refreshTokenSchema = z.object({
   refreshToken: z.string().min(1, "Refresh token không được trống"),
 });
 
+const emailTokenSchema = z.object({
+  token: z.string().min(32, "Token xác minh không hợp lệ"),
+});
+
+const forgotPasswordSchema = z.object({
+  email: z.string().email("Email không hợp lệ"),
+});
+
+const resetPasswordSchema = z.object({
+  token: z.string().min(32, "Token đặt lại mật khẩu không hợp lệ"),
+  password: z.string().min(10, "Mật khẩu tối thiểu 10 ký tự"),
+});
+
+const updateRoleSchema = z.object({
+  role: z.enum(["ADMIN", "ORGANIZER", "STAFF", "CUSTOMER"]),
+});
+
 // === Tickets ===
 const purchaseRTBSchema = z.object({
   eventId: z.string().min(1, "eventId không được trống"),
@@ -125,6 +142,10 @@ module.exports = {
   registerSchema,
   loginSchema,
   refreshTokenSchema,
+  emailTokenSchema,
+  forgotPasswordSchema,
+  resetPasswordSchema,
+  updateRoleSchema,
   purchaseRTBSchema,
   assignAttendeeSchema,
   transferRTTSchema,

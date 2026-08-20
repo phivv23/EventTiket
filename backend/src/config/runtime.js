@@ -7,7 +7,13 @@ const REQUIRED_SECURE_KEYS = [
   "CREDENTIAL_ENCRYPTION_KEY",
   "QR_PRIVATE_KEY",
   "QR_PUBLIC_KEY",
+  "QR_KEY_VERSION",
+  "DB_PASSWORD",
+  "REDIS_PASSWORD",
+  "CORS_ORIGINS",
   "BLOCKCHAIN_RPC_URL",
+  "CHAIN_ID",
+  "BLOCKCHAIN_CONFIRMATIONS",
   "RELAYER_PRIVATE_KEY",
   "TICKET_RIGHT_CONTRACT_ADDRESS",
   "TICKET_MARKETPLACE_CONTRACT_ADDRESS",
@@ -15,9 +21,17 @@ const REQUIRED_SECURE_KEYS = [
   "PAYOS_CLIENT_ID",
   "PAYOS_API_KEY",
   "PAYOS_CHECKSUM_KEY",
+  "PAYOS_RETURN_URL",
+  "PAYOS_CANCEL_URL",
+  "PUBLIC_APP_URL",
+  "OBSERVABILITY_TOKEN",
   "SMTP_HOST",
   "SMTP_USER",
   "SMTP_PASS",
+  "SMTP_FROM",
+  "OUTBOX_POLL_INTERVAL_MS",
+  "OUTBOX_PROCESSING_LEASE_MS",
+  "WORKER_CONCURRENCY",
 ];
 
 function normalizePem(value) {
@@ -33,6 +47,17 @@ function validateRuntimeConfig(env = process.env) {
   if (secureMode && (!env.CORS_ORIGINS || env.CORS_ORIGINS === "*")) {
     throw new Error("Missing required pilot configuration: CORS_ORIGINS");
   }
+  if (secureMode && env.JWT_ACCESS_SECRET === env.JWT_REFRESH_SECRET) {
+    throw new Error("JWT access and refresh secrets must be independent");
+  }
+  if (secureMode && env.PII_ENCRYPTION_KEY === env.CREDENTIAL_ENCRYPTION_KEY) {
+    throw new Error("PII and credential encryption keys must be independent");
+  }
+  for (const key of ["CHAIN_ID", "BLOCKCHAIN_CONFIRMATIONS", "WORKER_CONCURRENCY", "OUTBOX_POLL_INTERVAL_MS", "OUTBOX_PROCESSING_LEASE_MS"]) {
+    if (secureMode && (!Number.isInteger(Number(env[key])) || Number(env[key]) <= 0)) {
+      throw new Error(`Invalid required pilot configuration: ${key}`);
+    }
+  }
   return {
     appMode,
     secureMode,
@@ -41,6 +66,9 @@ function validateRuntimeConfig(env = process.env) {
     qrPrivateKey: normalizePem(env.QR_PRIVATE_KEY),
     qrPublicKey: normalizePem(env.QR_PUBLIC_KEY),
     qrKeyVersion: env.QR_KEY_VERSION || "v1",
+    publicAppUrl: env.PUBLIC_APP_URL || "http://localhost:3000",
+    observabilityToken: env.OBSERVABILITY_TOKEN || null,
+    trustProxy: Number(env.TRUST_PROXY || (secureMode ? 1 : 0)),
     blockchainConfirmations: Number(env.BLOCKCHAIN_CONFIRMATIONS || (secureMode ? 2 : 1)),
   };
 }

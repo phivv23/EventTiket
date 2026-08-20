@@ -23,6 +23,8 @@ x-backend-environment: &backend-environment
   QR_KEY_VERSION: ${QR_KEY_VERSION:-v1}
   CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS is required}
   TRUST_PROXY: ${TRUST_PROXY:-1}
+  PUBLIC_APP_URL: ${PUBLIC_APP_URL:?PUBLIC_APP_URL is required}
+  OBSERVABILITY_TOKEN: ${OBSERVABILITY_TOKEN:?OBSERVABILITY_TOKEN is required}
   BLOCKCHAIN_RPC_URL: ${BLOCKCHAIN_RPC_URL:?BLOCKCHAIN_RPC_URL is required}
   CHAIN_ID: ${CHAIN_ID:?CHAIN_ID is required}
   BLOCKCHAIN_CONFIRMATIONS: ${BLOCKCHAIN_CONFIRMATIONS:-2}
@@ -47,14 +49,14 @@ x-backend-environment: &backend-environment
 
 x-backend-service: &backend-service
   build:
-    context: ./backend
-    dockerfile: Dockerfile
+    context: .
+    dockerfile: backend/Dockerfile
   image: vietticket-backend:${IMAGE_TAG:-pilot}
   restart: unless-stopped
   environment: *backend-environment
   depends_on:
-    mysql:
-      condition: service_healthy
+    migration:
+      condition: service_completed_successfully
     redis:
       condition: service_healthy
   networks:
@@ -73,7 +75,6 @@ services:
       - "3306"
     volumes:
       - mysql_prod_data:/var/lib/mysql
-      - ./database/migrations:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
       interval: 10s
@@ -100,6 +101,22 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
     networks:
       - vietticket_prod_net
+
+  migration:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: vietticket-backend:${IMAGE_TAG:-pilot}
+    command: ["node", "database/scripts/migrate.js"]
+    restart: "no"
+    environment: *backend-environment
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - vietticket_prod_net
+    security_opt:
+      - no-new-privileges:true
 
   backend-api:
     <<: *backend-service

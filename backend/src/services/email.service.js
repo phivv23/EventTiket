@@ -98,6 +98,30 @@ class EmailService {
     return await this.dispatchMail(toEmail, subject, htmlContent);
   }
 
+  async sendEmailVerification(toEmail, verificationUrl) {
+    const subject = "[VietTicket] Xác minh địa chỉ email";
+    const htmlContent = `
+      <div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;padding:24px">
+        <h2>Xác minh email VietTicket</h2>
+        <p>Nhấn nút bên dưới để kích hoạt tài khoản. Liên kết có hiệu lực trong 24 giờ.</p>
+        <p><a href="${verificationUrl}" style="display:inline-block;padding:12px 18px;background:#4f46e5;color:#fff;text-decoration:none;border-radius:8px">Xác minh email</a></p>
+        <p>Nếu bạn không tạo tài khoản, hãy bỏ qua email này.</p>
+      </div>`;
+    return this.dispatchMail(toEmail, subject, htmlContent);
+  }
+
+  async sendPasswordReset(toEmail, resetUrl) {
+    const subject = "[VietTicket] Đặt lại mật khẩu";
+    const htmlContent = `
+      <div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;padding:24px">
+        <h2>Đặt lại mật khẩu VietTicket</h2>
+        <p>Liên kết dưới đây có hiệu lực trong 30 phút và chỉ sử dụng được một lần.</p>
+        <p><a href="${resetUrl}" style="display:inline-block;padding:12px 18px;background:#4f46e5;color:#fff;text-decoration:none;border-radius:8px">Đặt lại mật khẩu</a></p>
+        <p>Nếu bạn không yêu cầu thao tác này, hãy bỏ qua email.</p>
+      </div>`;
+    return this.dispatchMail(toEmail, subject, htmlContent);
+  }
+
   /**
    * Internal dispatcher
    */

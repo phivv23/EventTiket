@@ -8,6 +8,7 @@ function errorHandler(err, req, res, next) {
   res.status(statusCode).json({
     success: false,
     message,
+    code: err.code,
     requestId: req.requestId,
     stack: process.env.APP_MODE === "development" ? err.stack : undefined,
   });

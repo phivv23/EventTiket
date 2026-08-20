@@ -18,6 +18,7 @@ const OrganizerDashboardPage = lazy(() => import("./pages/OrganizerDashboardPage
 const ProfilePage = lazy(() => import("./pages/ProfilePage"));
 const LoginPage = lazy(() => import("./pages/LoginPage"));
 const LegalPage = lazy(() => import("./pages/LegalPage"));
+const AccountSecurityPage = lazy(() => import("./pages/AccountSecurityPage"));
 
 export default function App() {
   return (
@@ -38,6 +39,10 @@ export default function App() {
                     <Route path="/dashboard" element={<ProtectedRoute requiredRoles={["ORGANIZER", "ADMIN"]}><OrganizerDashboardPage /></ProtectedRoute>} />
                     <Route path="/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
                     <Route path="/login" element={<LoginPage />} />
+                    <Route path="/verify-email" element={<AccountSecurityPage action="verify" />} />
+                    <Route path="/forgot-password" element={<AccountSecurityPage action="forgot" />} />
+                    <Route path="/resend-verification" element={<AccountSecurityPage action="resend" />} />
+                    <Route path="/reset-password" element={<AccountSecurityPage action="reset" />} />
                     <Route path="/terms" element={<LegalPage document="terms" />} />
                     <Route path="/privacy" element={<LegalPage document="privacy" />} />
                     <Route path="/resale-refund-policy" element={<LegalPage document="resale" />} />
