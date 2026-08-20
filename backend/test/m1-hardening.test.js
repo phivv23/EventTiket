@@ -311,6 +311,15 @@ test("Docker build context excludes nested environment files", () => {
   assert.match(dockerignore, /^\*\*\/\.env\.\*$/m);
 });
 
+test("CI Docker smoke generates syntactically valid non-secret blockchain values", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const workflow = fs.readFileSync(path.join(__dirname, "..", "..", ".github", "workflows", "pilot-ci.yml"), "utf8");
+  assert.match(workflow, /test_relayer_key=/);
+  assert.match(workflow, /RELAYER_PRIVATE_KEY=\$\{test_relayer_key\}/);
+  assert.match(workflow, /TICKET_RIGHT_CONTRACT_ADDRESS=0x[0-9a-f]{40}/);
+});
+
 test("frontend logout revokes the persisted refresh session before clearing local state", () => {
   const fs = require("node:fs");
   const path = require("node:path");

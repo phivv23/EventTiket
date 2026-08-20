@@ -114,7 +114,12 @@ jobs:
       - name: Create non-secret validation environment
         run: |
           cp .env.example .env.pilot
+          test_relayer_key="0x$(printf '11%.0s' {1..32})"
           sed -i 's/^APP_MODE=.*/APP_MODE=pilot/' .env.pilot
+          sed -i "s|^RELAYER_PRIVATE_KEY=.*|RELAYER_PRIVATE_KEY=${test_relayer_key}|" .env.pilot
+          sed -i 's|^TICKET_RIGHT_CONTRACT_ADDRESS=.*|TICKET_RIGHT_CONTRACT_ADDRESS=0x0000000000000000000000000000000000000001|' .env.pilot
+          sed -i 's|^TICKET_MARKETPLACE_CONTRACT_ADDRESS=.*|TICKET_MARKETPLACE_CONTRACT_ADDRESS=0x0000000000000000000000000000000000000002|' .env.pilot
+          sed -i 's|^TICKET_REGISTRY_CONTRACT_ADDRESS=.*|TICKET_REGISTRY_CONTRACT_ADDRESS=0x0000000000000000000000000000000000000003|' .env.pilot
       - name: Validate production compose
         run: docker compose --env-file .env.pilot -f docker-compose.prod.yml config --quiet
       - name: Build application images

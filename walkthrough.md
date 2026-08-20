@@ -11,7 +11,7 @@
 - Pilot policy pages, explicit asynchronous UI states, CI, Docker hardening and operational runbooks.
 
 ## Verification evidence (2026-08-21)
-- Backend unit/security tests: 33 passed, gồm test 100 webhook trùng chỉ tạo một payment và một outbox event.
+- Backend unit/security tests: 34 passed, gồm test 100 webhook trùng chỉ tạo một payment và một outbox event.
 - Smart contracts: 11 critical invariant tests passed.
 - Frontend: 1,627 modules transformed and production build passed.
 - Backend and frontend Docker images built successfully.

@@ -25,7 +25,7 @@
 | Gate | Kết quả |
 | --- | --- |
 | Checkout sạch Linux | Pass |
-| Backend tests | 33 pass |
+| Backend tests | 34 pass |
 | Smart-contract invariants | 11 pass |
 | Frontend production build | 1.627 modules, pass |
 | 100 webhook giống nhau | 1 payment, 1 outbox |
