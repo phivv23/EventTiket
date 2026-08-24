@@ -1,5 +1,5 @@
 const pool = require("../config/database");
-const { blockchainQueue } = require("../queue/blockchain.queue");
+const { blockchainQueue } = require("../queue/blockchainQueue.client");
 const logger = require("../utils/logger");
 
 class OutboxPollerService {

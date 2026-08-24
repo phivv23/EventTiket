@@ -101,7 +101,7 @@ app.get("/ready", async (req, res) => {
 app.get("/health/deep", observabilityGuard, async (req, res) => {
   const pool = require("./config/database");
   const redis = require("./config/redis");
-  const { provider } = require("./blockchain/contracts");
+  const { provider } = require("./config/blockchain");
 
   const results = {
     status: "ok",

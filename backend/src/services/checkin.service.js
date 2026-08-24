@@ -1,7 +1,6 @@
 const { v4: uuidv4 } = require("uuid");
 const pool = require("../config/database");
 const { verifyDynamicQRPayload, signOfflineCatalog } = require("../qr/qr.generator");
-const { blockchainQueue } = require("../queue/blockchain.queue");
 
 class CheckinService {
   async assertGateAccess(userId, eventId, gateId, deviceId = null) {

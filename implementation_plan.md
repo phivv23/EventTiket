@@ -144,6 +144,11 @@ release CI bên ngoài vẫn phải pass trước R0.
 
 ### M3 — Blockchain delivery và custody (Tuần 4–7)
 
+**Trạng thái 25/08/2026:** phần code, migration/concurrency test, local-chain flow,
+replacement/RPC/reorg simulation và Docker build đã hoàn tất. Fuji E2E có explorer
+evidence, managed signer/KMS rehearsal và external audit là gate môi trường bên
+ngoài còn `NOT RUN`; vì vậy chưa được bật mainnet hoặc nhận tiền thật.
+
 - Chọn production chain bằng ADR dựa trên RPC, finality, chi phí và explorer.
 - Deploy tạo release manifest bất biến: chain ID, address, ABI checksum, deploy tx và roles.
 - Audit smart contract độc lập; xử lý mọi critical/high trước tài sản/tiền thật.
@@ -159,6 +164,28 @@ release CI bên ngoài vẫn phải pass trước R0.
 - Worker crash trước/sau broadcast không tạo duplicate asset.
 - Đã diễn tập RPC outage, replacement tx và relayer rotation.
 - Contract audit không còn critical/high.
+
+**Quyết định triển khai M3 (2026-08-25)**
+
+- R0 chạy Avalanche Fuji C-Chain (`43113`); production target là Avalanche
+  C-Chain (`43114`) nhưng chỉ được kích hoạt sau external contract audit và diễn
+  tập custody. Mỗi release khóa RPC chain ID, contract address, runtime code hash,
+  deploy transaction/block và role holder trong manifest bất biến.
+- `production` bắt buộc `RELAYER_SIGNER_MODE=rpc` trỏ tới managed signer/KMS/HSM;
+  plaintext private key chỉ được dùng cho `development|pilot` và chỉ được inject
+  vào blockchain worker, không nằm trong environment của API/outbox/reconcile.
+- Mỗi outbox `event_key` ánh xạ đúng một logical blockchain transaction. Các lần
+  broadcast/replacement là attempt con cùng nonce; receipt chỉ được xác nhận sau
+  khi đúng chain, contract, status, block hash và đủ confirmations.
+- Bổ sung operation key vào RTB mint vì ABI cũ không thể chứng minh idempotency
+  sau crash giữa broadcast và lưu tx hash. Đây là ABI cộng thêm, bắt buộc redeploy
+  testnet và phát hành manifest mới; ABI cũ không bị xóa.
+- Circuit breaker mở khi sai chain/code hash/address, relayer dưới mức gas, RPC
+  lỗi liên tiếp hoặc receipt reorg. Khi circuit mở, worker không broadcast giao
+  dịch mới nhưng reconciliation vẫn tiếp tục kiểm tra giao dịch đã submitted.
+- Thực hiện theo wave: domain/schema → signer/guard → delivery lifecycle → relayer
+  và worker recovery → release manifest/reconciliation → local-chain E2E, chaos,
+  rotation và Docker verification.
 
 ### M4 — Check-in online/offline an toàn (Tuần 5–8)
 

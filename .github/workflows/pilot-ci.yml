@@ -83,6 +83,10 @@ jobs:
         env:
           M2_INTEGRATION_DB: "1"
         run: node --test backend/test/m2-db-integration.test.js
+      - name: M3 durable chain delivery integration
+        env:
+          M3_INTEGRATION_DB: "1"
+        run: node --test backend/test/m3-db-integration.test.js
 
   dependency-audit:
     runs-on: ubuntu-latest

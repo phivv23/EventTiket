@@ -14,7 +14,6 @@ const REQUIRED_SECURE_KEYS = [
   "BLOCKCHAIN_RPC_URL",
   "CHAIN_ID",
   "BLOCKCHAIN_CONFIRMATIONS",
-  "RELAYER_PRIVATE_KEY",
   "TICKET_RIGHT_CONTRACT_ADDRESS",
   "TICKET_MARKETPLACE_CONTRACT_ADDRESS",
   "TICKET_REGISTRY_CONTRACT_ADDRESS",
@@ -36,6 +35,17 @@ const REQUIRED_SECURE_KEYS = [
   "PLATFORM_FEE_PERCENT",
 ];
 
+const REQUIRED_WORKER_KEYS = [
+  "RELAYER_SIGNER_MODE",
+  "RELAYER_MIN_BALANCE_WEI",
+  "BLOCKCHAIN_TX_TIMEOUT_MS",
+  "BLOCKCHAIN_REPLACEMENT_AFTER_MS",
+  "BLOCKCHAIN_MAX_FEE_GWEI",
+  "BLOCKCHAIN_MAX_PRIORITY_FEE_GWEI",
+  "DEPLOYMENT_MANIFEST_PATH",
+  "EXPECTED_RELEASE_ID",
+];
+
 function normalizePem(value) {
   return value ? value.replace(/\\n/g, "\n") : value;
 }
@@ -44,8 +54,16 @@ function validateRuntimeConfig(env = process.env) {
   const appMode = env.APP_MODE || (env.NODE_ENV === "production" ? "production" : "development");
   if (!APP_MODES.has(appMode)) throw new Error(`Invalid APP_MODE: ${appMode}`);
   const secureMode = appMode === "pilot" || appMode === "production";
+  const processRole = env.PROCESS_ROLE || (secureMode ? "api" : "combined");
   const missing = secureMode ? REQUIRED_SECURE_KEYS.filter((key) => !env[key]) : [];
   if (missing.length) throw new Error(`Missing required pilot configuration: ${missing.join(", ")}`);
+  if (secureMode && processRole !== "worker" && env.RELAYER_PRIVATE_KEY) {
+    throw new Error("Relayer signing material may only be injected into the blockchain worker");
+  }
+  if (secureMode && processRole === "worker") {
+    const missingWorker = REQUIRED_WORKER_KEYS.filter((key) => !env[key]);
+    if (missingWorker.length) throw new Error(`Missing required blockchain worker configuration: ${missingWorker.join(", ")}`);
+  }
   if (secureMode && (!env.CORS_ORIGINS || env.CORS_ORIGINS === "*")) {
     throw new Error("Missing required pilot configuration: CORS_ORIGINS");
   }
@@ -64,9 +82,32 @@ function validateRuntimeConfig(env = process.env) {
   if (secureMode && (!Number.isFinite(platformFeePercent) || platformFeePercent < 0 || platformFeePercent > 100)) {
     throw new Error("Invalid required pilot configuration: PLATFORM_FEE_PERCENT must be between 0 and 100");
   }
+  const signerMode = env.RELAYER_SIGNER_MODE || (secureMode ? null : "local");
+  if (secureMode && processRole === "worker" && !new Set(["local", "rpc"]).has(signerMode)) {
+    throw new Error("RELAYER_SIGNER_MODE must be local or rpc");
+  }
+  if (processRole === "worker" && appMode === "production" && signerMode !== "rpc") {
+    throw new Error("Production blockchain worker requires a managed RPC signer");
+  }
+  if (processRole === "worker" && signerMode === "local" && !env.RELAYER_PRIVATE_KEY) {
+    throw new Error("RELAYER_PRIVATE_KEY is required for local signer mode");
+  }
+  if (processRole === "worker" && signerMode === "rpc" && (!env.RELAYER_SIGNER_RPC_URL || !env.RELAYER_SIGNER_ADDRESS)) {
+    throw new Error("Managed RPC signer URL and address are required");
+  }
+  for (const key of ["RELAYER_MIN_BALANCE_WEI", "BLOCKCHAIN_TX_TIMEOUT_MS", "BLOCKCHAIN_REPLACEMENT_AFTER_MS", "BLOCKCHAIN_MAX_FEE_GWEI", "BLOCKCHAIN_MAX_PRIORITY_FEE_GWEI"]) {
+    if (secureMode && processRole === "worker" && (!Number.isFinite(Number(env[key])) || Number(env[key]) <= 0)) {
+      throw new Error(`Invalid required blockchain worker configuration: ${key}`);
+    }
+  }
+  if (secureMode && processRole === "worker" && !/^[0-9a-f]{64}$/i.test(env.EXPECTED_RELEASE_ID || "")) {
+    throw new Error("EXPECTED_RELEASE_ID must be a 64-character hex digest");
+  }
   return {
     appMode,
     secureMode,
+    processRole,
+    signerMode,
     allowMocks: appMode === "development" && env.ALLOW_MOCKS !== "false",
     corsOrigins: (env.CORS_ORIGINS || "http://localhost:3000").split(",").map((v) => v.trim()).filter(Boolean),
     qrPrivateKey: normalizePem(env.QR_PRIVATE_KEY),
@@ -78,7 +119,14 @@ function validateRuntimeConfig(env = process.env) {
     blockchainConfirmations: Number(env.BLOCKCHAIN_CONFIRMATIONS || (secureMode ? 2 : 1)),
     reconciliationIntervalMs: Number(env.RECONCILIATION_INTERVAL_MS || 86400000),
     platformFeePercent,
+    relayerMinBalanceWei: BigInt(env.RELAYER_MIN_BALANCE_WEI || 0),
+    blockchainTxTimeoutMs: Number(env.BLOCKCHAIN_TX_TIMEOUT_MS || 120000),
+    blockchainReplacementAfterMs: Number(env.BLOCKCHAIN_REPLACEMENT_AFTER_MS || 60000),
+    blockchainMaxFeeGwei: Number(env.BLOCKCHAIN_MAX_FEE_GWEI || 100),
+    blockchainMaxPriorityFeeGwei: Number(env.BLOCKCHAIN_MAX_PRIORITY_FEE_GWEI || 5),
+    deploymentManifestPath: env.DEPLOYMENT_MANIFEST_PATH || null,
+    expectedReleaseId: env.EXPECTED_RELEASE_ID || null,
   };
 }
 
-module.exports = { validateRuntimeConfig, normalizePem, REQUIRED_SECURE_KEYS };
+module.exports = { validateRuntimeConfig, normalizePem, REQUIRED_SECURE_KEYS, REQUIRED_WORKER_KEYS };

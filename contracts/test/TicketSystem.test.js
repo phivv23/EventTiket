@@ -131,4 +131,28 @@ describe("VietTicket Chain critical invariants", function () {
     expect(record.rttTokenId).to.equal(2);
     expect(record.length).to.equal(6);
   });
+
+  it("replays the same RTB mint operation without creating a second token", async function () {
+    const operationKey = ethers.keccak256(ethers.toUtf8Bytes("MINT_RTB:rtb-123"));
+    const expiresAt = (await ethers.provider.getBlock("latest")).timestamp + 86400;
+    await ticketRight.mintRTBWithOperationKey(
+      operationKey, seller.address, eventId, categoryId, originalPrice, expiresAt, "ipfs://opaque-rtb"
+    );
+    await ticketRight.mintRTBWithOperationKey(
+      operationKey, seller.address, eventId, categoryId, originalPrice, expiresAt, "ipfs://opaque-rtb"
+    );
+    expect(await ticketRight.tokenByOperationKey(operationKey)).to.equal(1);
+    expect(await ticketRight.balanceOf(seller.address)).to.equal(1);
+  });
+
+  it("rejects reuse of an RTB operation key with different mint data", async function () {
+    const operationKey = ethers.keccak256(ethers.toUtf8Bytes("MINT_RTB:rtb-456"));
+    const expiresAt = (await ethers.provider.getBlock("latest")).timestamp + 86400;
+    await ticketRight.mintRTBWithOperationKey(
+      operationKey, seller.address, eventId, categoryId, originalPrice, expiresAt, "ipfs://opaque-rtb"
+    );
+    await expect(ticketRight.mintRTBWithOperationKey(
+      operationKey, buyer.address, eventId, categoryId, originalPrice, expiresAt, "ipfs://opaque-rtb"
+    )).to.be.revertedWith("Operation key payload mismatch");
+  });
 });

@@ -54,5 +54,5 @@ test("order remains FULFILLING while any RTB is not minted", async () => {
 
 test("blockchain worker finalizes the parent order after RTB confirmation", () => {
   const worker = fs.readFileSync(path.join(__dirname, "..", "src", "queue", "blockchain.queue.js"), "utf8");
-  assert.match(worker, /finalizeOrderForRTB\(rtbId\)/);
+  assert.match(worker, /finalizeOrderForRTB\(payload\.rtbId\)/);
 });

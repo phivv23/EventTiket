@@ -6,7 +6,7 @@
     "compile": "hardhat compile",
     "test": "hardhat test",
     "node": "hardhat node",
-    "deploy:local": "hardhat run scripts/deploy.js --network localhost",
+    "deploy:local": "hardhat run scripts/deploy_testnet.js --network localhost",
     "deploy:fuji": "hardhat run scripts/deploy_testnet.js --network fuji",
     "deploy:amoy": "hardhat run scripts/deploy_testnet.js --network amoy",
     "inspect": "hardhat run scripts/inspect_onchain.js --network localhost"

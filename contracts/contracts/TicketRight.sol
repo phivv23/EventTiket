@@ -19,6 +19,8 @@ contract TicketRight is ERC721URIStorage, AccessControl, Pausable, ReentrancyGua
     uint256 private _nextTokenId;
     mapping(uint256 => AssetData) private _assets;
     mapping(uint256 => uint256) public rtbToRttMapping;
+    mapping(bytes32 => uint256) public tokenByOperationKey;
+    mapping(bytes32 => bytes32) private _operationPayloadHashes;
 
     constructor(address defaultAdmin) ERC721("VietTicket Right", "VTR") {
         _grantRole(DEFAULT_ADMIN_ROLE, defaultAdmin);
@@ -36,6 +38,43 @@ contract TicketRight is ERC721URIStorage, AccessControl, Pausable, ReentrancyGua
         uint256 expiresAt,
         string calldata uri
     ) external onlyRole(MINTER_ROLE) whenNotPaused nonReentrant returns (uint256) {
+        return _mintRTB(to, eventId, categoryId, originalPrice, expiresAt, uri);
+    }
+
+    function mintRTBWithOperationKey(
+        bytes32 operationKey,
+        address to,
+        bytes32 eventId,
+        bytes32 categoryId,
+        uint256 originalPrice,
+        uint256 expiresAt,
+        string calldata uri
+    ) external onlyRole(MINTER_ROLE) whenNotPaused nonReentrant returns (uint256) {
+        require(operationKey != bytes32(0), "Invalid operation key");
+        bytes32 payloadHash = keccak256(abi.encode(
+            to, eventId, categoryId, originalPrice, expiresAt, keccak256(bytes(uri))
+        ));
+        uint256 existingTokenId = tokenByOperationKey[operationKey];
+        if (existingTokenId != 0) {
+            require(_operationPayloadHashes[operationKey] == payloadHash, "Operation key payload mismatch");
+            return existingTokenId;
+        }
+
+        uint256 tokenId = _mintRTB(to, eventId, categoryId, originalPrice, expiresAt, uri);
+        tokenByOperationKey[operationKey] = tokenId;
+        _operationPayloadHashes[operationKey] = payloadHash;
+        emit RTBMintedForOperation(operationKey, tokenId);
+        return tokenId;
+    }
+
+    function _mintRTB(
+        address to,
+        bytes32 eventId,
+        bytes32 categoryId,
+        uint256 originalPrice,
+        uint256 expiresAt,
+        string memory uri
+    ) internal returns (uint256) {
         require(to != address(0), "Invalid recipient");
         require(expiresAt > block.timestamp, "Invalid expiration");
 

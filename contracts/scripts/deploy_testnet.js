@@ -1,9 +1,10 @@
 const hre = require("hardhat");
-const fs = require("fs");
 const path = require("path");
+const { buildReleaseManifest, writeImmutableManifest } = require("./lib/releaseManifest");
 
 async function main() {
   const [deployer] = await hre.ethers.getSigners();
+  const relayerAddress = process.env.RELAYER_SIGNER_ADDRESS || deployer.address;
   const network = await hre.ethers.provider.getNetwork();
 
   console.log("================================================================================");
@@ -49,6 +50,15 @@ async function main() {
   const ticketRegistryAddress = await ticketRegistry.getAddress();
   console.log(`   ✅ TicketRegistry deployed at: ${ticketRegistryAddress}`);
 
+  if (relayerAddress.toLowerCase() !== deployer.address.toLowerCase()) {
+    await (await ticketRight.grantRole(await ticketRight.MINTER_ROLE(), relayerAddress)).wait(1);
+    await (await ticketRight.grantRole(await ticketRight.OPERATOR_ROLE(), relayerAddress)).wait(1);
+    await (await ticketMarketplace.grantRole(await ticketMarketplace.OPERATOR_ROLE(), relayerAddress)).wait(1);
+    await (await ticketRegistry.grantRole(await ticketRegistry.REGISTRAR_ROLE(), relayerAddress)).wait(1);
+    await (await ticketRegistry.grantRole(await ticketRegistry.GATE_STAFF_ROLE(), relayerAddress)).wait(1);
+    console.log(`   ✅ Granted least-required delivery roles to relayer ${relayerAddress}`);
+  }
+
   console.log("\n================================================================================");
   console.log("                      DEPLOYMENT HOÀN TẤT THÀNH CÔNG!                           ");
   console.log("================================================================================");
@@ -57,23 +67,47 @@ async function main() {
   console.log(`TICKET_REGISTRY_CONTRACT_ADDRESS=${ticketRegistryAddress}`);
   console.log("================================================================================\n");
 
-  // Write deployment manifest artifact
-  const manifest = {
+  const [rightArtifact, marketplaceArtifact, registryArtifact] = await Promise.all([
+    hre.artifacts.readArtifact("TicketRight"),
+    hre.artifacts.readArtifact("TicketMarketplace"),
+    hre.artifacts.readArtifact("TicketRegistry"),
+  ]);
+  const roleChecks = await Promise.all([
+    ticketRight.hasRole(await ticketRight.MINTER_ROLE(), relayerAddress),
+    ticketRight.hasRole(await ticketRight.OPERATOR_ROLE(), relayerAddress),
+    ticketMarketplace.hasRole(await ticketMarketplace.OPERATOR_ROLE(), relayerAddress),
+    ticketRegistry.hasRole(await ticketRegistry.REGISTRAR_ROLE(), relayerAddress),
+    ticketRegistry.hasRole(await ticketRegistry.GATE_STAFF_ROLE(), relayerAddress),
+  ]);
+  if (roleChecks.some((granted) => !granted)) throw new Error("Relayer role verification failed");
+  const [rightTx, marketplaceTx, registryTx] = [
+    ticketRight.deploymentTransaction(), ticketMarketplace.deploymentTransaction(), ticketRegistry.deploymentTransaction(),
+  ];
+  const [rightReceipt, marketplaceReceipt, registryReceipt] = await Promise.all([
+    rightTx.wait(1), marketplaceTx.wait(1), registryTx.wait(1),
+  ]);
+  const manifest = await buildReleaseManifest({
     network: hre.network.name,
     chainId: Number(network.chainId),
-    deployedAt: new Date().toISOString(),
     deployer: deployer.address,
-    contracts: {
-      TicketRight: ticketRightAddress,
-      TicketMarketplace: ticketMarketplaceAddress,
-      TicketRegistry: ticketRegistryAddress,
+    provider: hre.ethers.provider,
+    roles: {
+      defaultAdmin: deployer.address,
+      TicketRight: { MINTER_ROLE: [relayerAddress], OPERATOR_ROLE: [relayerAddress, ticketMarketplaceAddress] },
+      TicketMarketplace: { OPERATOR_ROLE: [relayerAddress] },
+      TicketRegistry: { REGISTRAR_ROLE: [relayerAddress], GATE_STAFF_ROLE: [relayerAddress] },
     },
-  };
-
-  const manifestPath = path.resolve(__dirname, `../deployments/${hre.network.name}.json`);
-  fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
-  console.log(`💾 Đã lưu cấu hình triển khai vào: contracts/deployments/${hre.network.name}.json`);
+    contracts: {
+      TicketRight: { address: ticketRightAddress, abi: rightArtifact.abi, deploymentBlock: rightReceipt.blockNumber, deploymentTxHash: rightTx.hash },
+      TicketMarketplace: { address: ticketMarketplaceAddress, abi: marketplaceArtifact.abi, deploymentBlock: marketplaceReceipt.blockNumber, deploymentTxHash: marketplaceTx.hash },
+      TicketRegistry: { address: ticketRegistryAddress, abi: registryArtifact.abi, deploymentBlock: registryReceipt.blockNumber, deploymentTxHash: registryTx.hash },
+    },
+  });
+  const manifestName = `${hre.network.name}-${manifest.releaseId}.json`;
+  const manifestPath = path.resolve(__dirname, "../deployments", manifestName);
+  writeImmutableManifest(manifestPath, manifest);
+  console.log(`EXPECTED_RELEASE_ID=${manifest.releaseId}`);
+  console.log(`DEPLOYMENT_MANIFEST_PATH=contracts/deployments/${manifestName}`);
 }
 
 main().catch((err) => {

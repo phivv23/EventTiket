@@ -1,7 +1,6 @@
 const { v4: uuidv4 } = require("uuid");
 const crypto = require("crypto");
 const pool = require("../config/database");
-const { blockchainQueue } = require("../queue/blockchain.queue");
 const { generateDynamicQRPayload } = require("../qr/qr.generator");
 const { encryptPII, decryptPII, maskPII } = require("../security/encryption");
 const emailService = require("./email.service");
@@ -266,16 +265,14 @@ class TicketService {
         [ticketId, ticketCode, rttId, rtt.event_id, userId, attendeeName.trim(), encryptedCard, ticketHash]
       );
 
-      // Outbox event to register ticket on-chain
-      await blockchainQueue.add("REGISTER_TICKET", {
-        type: "REGISTER_TICKET",
-        payload: {
-          ticketId,
-          ticketHash,
-          eventId: rtt.event_id,
-          rttTokenId: rtt.token_id || 0,
-        },
-      });
+      // Persist in the same transaction; only the outbox process may enqueue BullMQ jobs.
+      await connection.query(
+        `INSERT INTO outbox_events (id, event_key, aggregate_type, aggregate_id, event_type, payload, status)
+         VALUES (UUID(), ?, 'TICKET', ?, 'REGISTER_TICKET', ?, 'PENDING')`,
+        [`REGISTER_TICKET:${ticketId}`, ticketId, JSON.stringify({
+          ticketId, ticketHash, eventId: rtt.event_id, rttTokenId: rtt.token_id || 0,
+        })]
+      );
 
       // Get event info for email
       const [events] = await connection.query(

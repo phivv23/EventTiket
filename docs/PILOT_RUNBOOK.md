@@ -14,9 +14,15 @@ release.
    trong secret manager, không commit file môi trường.
 3. Tạo Ed25519 keypair. Chỉ API/worker được đọc private key; scanner chỉ nhận
    public key và key version.
-4. Điền PayOS sandbox credentials, RPC testnet, chain ID, relayer đã nạp test token
-   và ba contract address của cùng một deployment.
-5. Xác thực cấu hình:
+4. Deploy lại contract M3 lên Fuji bằng `npm run deploy:fuji` trong thư mục
+   `contracts`. Điền PayOS sandbox credentials, RPC, `chainId=43113`, relayer đã
+   nạp test AVAX, ba contract address, `EXPECTED_RELEASE_ID` và đường dẫn host tới
+   manifest bất biến vừa sinh.
+5. Xác minh manifest có đúng runtime bytecode hash/ABI hash/deploy tx/block. API,
+   poller và reconciliation không được nhận `RELAYER_PRIVATE_KEY`; compose chỉ
+   inject khóa testnet vào `blockchain-worker`. Production phải dùng
+   `RELAYER_SIGNER_MODE=rpc` với KMS/HSM signer.
+6. Xác thực cấu hình:
 
    ~~~bash
    docker compose --env-file .env.pilot -f docker-compose.prod.yml config --quiet

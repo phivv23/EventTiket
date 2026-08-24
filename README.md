@@ -75,7 +75,10 @@ EventTiket/
 
 ---
 
-## 📍 3. Địa chỉ Smart Contracts Đã Triển Khai (Chain ID: 31337)
+## 📍 3. Địa chỉ Smart Contracts Prototype cục bộ (Chain ID: 31337)
+
+Các địa chỉ dưới đây không được dùng cho pilot. M3 bắt buộc redeploy Fuji và dùng
+manifest bất biến do script triển khai sinh ra.
 
 | Smart Contract | Địa chỉ Contract Address | Chức năng On-Chain |
 | :--- | :--- | :--- |
@@ -92,12 +95,18 @@ EventTiket/
 docker-compose up -d
 ```
 
-### 2. Khởi chạy Backend API & BullMQ Relayer
+### 2. Khởi chạy Backend API, outbox và BullMQ worker
 ```bash
 cd backend
 npm run dev
+npm run start:outbox
+npm run start:worker
 # Backend chạy tại: http://localhost:5000 (Health check: http://localhost:5000/health, Metrics: http://localhost:5000/metrics)
 ```
+
+Worker cần manifest do `npm run deploy:local` sinh ra cùng
+`DEPLOYMENT_MANIFEST_PATH`/`EXPECTED_RELEASE_ID`; API và outbox không nhận relayer
+private key.
 
 ### 3. Khởi chạy Frontend React Web App
 ```bash
@@ -145,10 +154,15 @@ docker compose --env-file .env.pilot -f docker-compose.prod.yml config
 M1 đã bổ sung PayOS-only, auth recovery và release pipeline. M2 bổ sung order
 lifecycle có version/history, double-entry ledger bất biến, payment fulfillment,
 refund/quarantine, cleanup inventory idempotent và reconciliation back-office.
-Các thay đổi này mới đủ cho gate kỹ thuật nội bộ; vẫn phải chạy PayOS sandbox,
-SMTP thật, testnet E2E và các milestone M3–M7 trước khi nhận tiền thật.
+M3 đã bổ sung Avalanche ADR, release manifest, worker-only signer, operation-key
+mint, nonce/attempt/receipt lifecycle, replacement, circuit breaker và
+dropped/reorg reconciliation. Các thay đổi này mới đủ cho gate kỹ thuật cục bộ;
+vẫn phải chạy PayOS sandbox, SMTP thật, Fuji E2E, external contract audit và các
+milestone M4–M7 trước khi nhận tiền thật.
 
 Xem [Pilot runbook](docs/PILOT_RUNBOOK.md) và
 [quy trình backup/restore](docs/BACKUP_RESTORE.md) trước khi triển khai. Chi tiết
 nằm tại [M1 release notes](docs/M1_RELEASE_NOTES.md) và
-[M2 release notes](docs/M2_RELEASE_NOTES.md).
+[M2 release notes](docs/M2_RELEASE_NOTES.md). Quy trình chain nằm tại
+[M3 blockchain runbook](docs/M3_BLOCKCHAIN_RUNBOOK.md) và
+[ADR Avalanche/custody](docs/adr/0001-avalanche-chain-and-custody.md).

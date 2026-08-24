@@ -1,5 +1,7 @@
 process.env.PROCESS_ROLE = "reconciliation";
 const reconciliationService = require("./services/reconciliation.service");
+const { ChainReconciliationService } = require("./services/chainReconciliation.service");
+const { provider } = require("./config/blockchain");
 const pool = require("./config/database");
 const logger = require("./utils/logger");
 
@@ -11,7 +13,11 @@ async function runOnce() {
   if (running) return;
   running = true;
   try {
-    const summary = await reconciliationService.run();
+    const [commercial, blockchain] = await Promise.all([
+      reconciliationService.run(),
+      new ChainReconciliationService({ provider }).run(),
+    ]);
+    const summary = { commercial, blockchain };
     logger.info(`[Reconciliation] completed: ${JSON.stringify(summary)}`);
   } catch (error) {
     logger.error(`[Reconciliation] failed: ${error.message}`);
