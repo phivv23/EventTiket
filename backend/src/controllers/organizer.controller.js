@@ -1,6 +1,19 @@
 const organizerService = require("../services/organizer.service");
+const reconciliationService = require("../services/reconciliation.service");
 
 class OrganizerController {
+  async getOperationalIssues(req, res, next) {
+    try {
+      const data = await reconciliationService.listIssues({
+        status: req.query.status || "OPEN",
+        limit: req.query.limit,
+      });
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async getAnalytics(req, res, next) {
     try {
       const data = await organizerService.getDashboardAnalytics(req.user.userId, req.user.role);

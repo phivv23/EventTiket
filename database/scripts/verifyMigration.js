@@ -12,6 +12,15 @@ const REQUIRED_M1_TABLES = [
   "audit_logs",
 ];
 
+const REQUIRED_M2_TABLES = [
+  "order_status_history",
+  "ledger_transactions",
+  "ledger_entries",
+  "refunds",
+  "payouts",
+  "operational_issues",
+];
+
 async function main() {
   const connection = await mysql.createConnection({
     host: process.env.DB_HOST || "localhost",
@@ -26,17 +35,18 @@ async function main() {
     const [tables] = await connection.query(
       `SELECT COUNT(*) AS count FROM information_schema.tables
        WHERE table_schema = DATABASE() AND table_name IN (?)`,
-      [REQUIRED_M1_TABLES]
+      [[...REQUIRED_M1_TABLES, ...REQUIRED_M2_TABLES]]
     );
 
     const appliedCount = Number(history[0]?.count);
     const tableCount = Number(tables[0]?.count);
-    if (appliedCount < 7) throw new Error(`Expected at least 7 migrations, found ${appliedCount}`);
-    if (tableCount !== REQUIRED_M1_TABLES.length) {
-      throw new Error(`Expected ${REQUIRED_M1_TABLES.length} M1 tables, found ${tableCount}`);
+    const requiredTableCount = REQUIRED_M1_TABLES.length + REQUIRED_M2_TABLES.length;
+    if (appliedCount < 8) throw new Error(`Expected at least 8 migrations, found ${appliedCount}`);
+    if (tableCount !== requiredTableCount) {
+      throw new Error(`Expected ${requiredTableCount} M1/M2 tables, found ${tableCount}`);
     }
 
-    console.log(`Migration verification passed: ${appliedCount} migrations, ${tableCount} M1 tables`);
+    console.log(`Migration verification passed: ${appliedCount} migrations, ${tableCount} M1/M2 tables`);
   } finally {
     await connection.end();
   }
@@ -49,4 +59,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { REQUIRED_M1_TABLES, main };
+module.exports = { REQUIRED_M1_TABLES, REQUIRED_M2_TABLES, main };

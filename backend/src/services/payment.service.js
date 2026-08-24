@@ -3,12 +3,16 @@ const { v4: uuidv4 } = require("uuid");
 const pool = require("../config/database");
 const emailService = require("./email.service");
 const { validatePaymentAgainstOrder } = require("./paymentValidation");
+const ledgerService = require("./ledger.service");
+const lifecycleService = require("./orderLifecycle.service");
 require("dotenv").config();
 
 class PaymentService {
   constructor(options = {}) {
     this.pool = options.pool || pool;
     this.emailService = options.emailService || emailService;
+    this.ledgerService = options.ledgerService || ledgerService;
+    this.lifecycleService = options.lifecycleService || lifecycleService;
   }
 
   /**
@@ -145,11 +149,13 @@ class PaymentService {
     providerOrderCode,
   }) {
     const connection = await this.pool.getConnection();
+    let operationalContext = null;
     try {
       await connection.beginTransaction();
 
       const [orders] = await connection.query(
-        `SELECT o.*, u.email as user_email, u.id as user_id, e.name as event_name, w.address as wallet_address
+        `SELECT o.*, o.expires_at > NOW() AS payment_window_open,
+         u.email as user_email, u.id as user_id, e.name as event_name, w.address as wallet_address
          FROM orders o
          JOIN users u ON o.user_id = u.id
          LEFT JOIN wallets w ON u.id = w.user_id
@@ -162,9 +168,15 @@ class PaymentService {
         throw new Error(`Order with code ${orderCode} not found`);
       }
       const order = orders[0];
+      operationalContext = {
+        orderId: order.id,
+        expectedAmount: Number(order.final_amount),
+        receivedAmount: Number(amount),
+        currency,
+        paymentStatus: status,
+        transactionId,
+      };
       if (!order.wallet_address) throw new Error("Order owner wallet is unavailable");
-
-      validatePaymentAgainstOrder(order, { orderCode, transactionId, amount, currency, status });
 
       const idempotencyKey = `${paymentMethod}:${transactionId}`;
       const payloadHash = rawBodyHash || crypto.createHash("sha256").update(JSON.stringify(rawPayload || {})).digest("hex");
@@ -186,18 +198,14 @@ class PaymentService {
         return typeof receipt.response_payload === "string" ? JSON.parse(receipt.response_payload) : receipt.response_payload;
       }
 
-      if (order.status === "PAID") {
-        const response = { success: true, idempotent: true, orderId: order.id, orderCode: order.order_code, status: "PAID" };
-        await connection.query(
-          "UPDATE webhook_receipts SET status = 'PROCESSED', response_payload = ?, processed_at = NOW() WHERE idempotency_key = ?",
-          [JSON.stringify(response), idempotencyKey]
-        );
-        await connection.commit();
-        return response;
-      }
+      validatePaymentAgainstOrder(order, { orderCode, transactionId, amount, currency, status });
 
-      // 1. Update Order Status
-      await connection.query("UPDATE orders SET status = 'PAID' WHERE id = ?", [order.id]);
+      // 1. Record the verified payment transition before any delivery work.
+      let lifecycleOrder = await this.lifecycleService.transition(connection, order, "PAID", {
+        actorUserId: order.user_id,
+        reason: "PAYOS_VERIFIED",
+        metadata: { transactionId },
+      });
 
       // 2. Insert Payment Record
       const paymentId = "pay-" + uuidv4().slice(0, 8);
@@ -207,6 +215,14 @@ class PaymentService {
         [paymentId, order.id, paymentMethod, transactionId, Number(amount), JSON.stringify({ payloadHash })]
       );
 
+      await this.ledgerService.postCharge(connection, {
+        orderId: order.id,
+        paymentId,
+        amount: Number(amount),
+        currency,
+        platformFeeRate: Number(process.env.PLATFORM_FEE_PERCENT || 5) / 100,
+      });
+
       // 3. Find created RTBs or Order Items and trigger Blockchain Minting
       const [rtbs] = await connection.query("SELECT * FROM rtbs WHERE order_id = ?", [order.id]);
       let rtbId = null;
@@ -215,9 +231,10 @@ class PaymentService {
         rtbId = rtb.id;
         // Transactional Outbox event (Outbox poller will dispatch to BullMQ)
         await connection.query(
-          `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status)
-           VALUES (UUID(), 'RTB', ?, 'MINT_RTB', ?, 'PENDING')`,
+          `INSERT INTO outbox_events (id, event_key, aggregate_type, aggregate_id, event_type, payload, status)
+           VALUES (UUID(), ?, 'RTB', ?, 'MINT_RTB', ?, 'PENDING')`,
           [
+            `MINT_RTB:${rtb.id}`,
             rtb.id,
             JSON.stringify({
               rtbId: rtb.id,
@@ -231,16 +248,22 @@ class PaymentService {
         );
       }
 
+      lifecycleOrder = await this.lifecycleService.transition(connection, lifecycleOrder, "FULFILLING", {
+        actorUserId: order.user_id,
+        reason: "PAYMENT_LEDGER_POSTED",
+        metadata: { paymentId },
+      });
+
       const response = {
         success: true,
         orderId: order.id,
         orderCode: order.order_code,
-        status: "PAID",
+        status: lifecycleOrder.status,
         paymentId,
         rtbId,
       };
       await connection.query(
-        "UPDATE payment_attempts SET status = 'PAID', provider_reference = ? WHERE provider = 'PAYOS' AND provider_order_code = ?",
+        "UPDATE payment_attempts SET status = 'PAID', provider_reference = ?, completed_at = NOW() WHERE provider = 'PAYOS' AND provider_order_code = ?",
         [transactionId, String(providerOrderCode || order.payos_order_code)]
       );
       await connection.query(
@@ -261,6 +284,29 @@ class PaymentService {
       return response;
     } catch (err) {
       await connection.rollback();
+      if (err.code === "PAYMENT_MISMATCH" && operationalContext && typeof this.pool.query === "function") {
+        const issueKey = `PAYMENT_MISMATCH:${operationalContext.orderId}:${crypto
+          .createHash("sha256")
+          .update(String(operationalContext.transactionId || "missing"))
+          .digest("hex")
+          .slice(0, 24)}`;
+        await this.pool.query(
+          `INSERT INTO operational_issues
+           (id, issue_key, issue_type, severity, entity_type, entity_id, status, details)
+           VALUES (UUID(), ?, 'PAYMENT_MISMATCH', 'CRITICAL', 'ORDER', ?, 'OPEN', ?)
+           ON DUPLICATE KEY UPDATE details = VALUES(details), detected_at = NOW(), status = 'OPEN'`,
+          [
+            issueKey,
+            operationalContext.orderId,
+            JSON.stringify({
+              expectedAmount: operationalContext.expectedAmount,
+              receivedAmount: operationalContext.receivedAmount,
+              currency: operationalContext.currency,
+              status: operationalContext.paymentStatus,
+            }),
+          ]
+        ).catch(() => {});
+      }
       throw err;
     } finally {
       connection.release();

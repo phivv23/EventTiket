@@ -60,7 +60,8 @@ class PayOSService {
    */
   async createPaymentLink(orderId, userId, baseUrl = "http://localhost:3000") {
     const [orders] = await this.pool.query(
-      `SELECT o.*, e.name as event_name, e.organizer_id, u.email as user_email, u.full_name as user_name
+      `SELECT o.*, o.expires_at > NOW() AS payment_window_open,
+       e.name as event_name, e.organizer_id, u.email as user_email, u.full_name as user_name
        FROM orders o
        JOIN events e ON o.event_id = e.id
        JOIN users u ON o.user_id = u.id
@@ -70,6 +71,15 @@ class PayOSService {
 
     if (orders.length === 0) throw new Error("Order not found or unauthorized");
     const order = orders[0];
+    if (order.status !== "PENDING_PAYMENT") {
+      throw createHttpError(409, "Order is not payable", "ORDER_NOT_PAYABLE");
+    }
+    const paymentWindowExpired = order.payment_window_open !== undefined
+      ? Number(order.payment_window_open) !== 1
+      : order.expires_at && new Date(order.expires_at).getTime() <= Date.now();
+    if (paymentWindowExpired) {
+      throw createHttpError(409, "Order payment window has expired", "ORDER_EXPIRED");
+    }
 
     // Convert order_code (e.g. VTK-711710) to Integer for PayOS
     const numericMatch = String(order.order_code).replace(/\D/g, "");
@@ -104,6 +114,7 @@ class PayOSService {
     );
 
     if (isLive && client && client.paymentRequests) {
+      let timeoutId;
       try {
         const paymentData = {
           orderCode: orderCodeInt,
@@ -114,9 +125,9 @@ class PayOSService {
           cancelUrl,
         };
 
-        const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("PayOS API timeout after 3.5s")), 3500)
-        );
+        const timeoutPromise = new Promise((_, reject) => {
+          timeoutId = setTimeout(() => reject(new Error("PayOS API timeout after 3.5s")), 3500);
+        });
 
         const paymentLinkRes = await Promise.race([
           client.paymentRequests.create(paymentData),
@@ -148,10 +159,13 @@ class PayOSService {
       } catch (err) {
         logger.warn(`[PayOSService] PayOS API call failed: ${err.message}`);
         await this.pool.query(
-          "UPDATE payment_attempts SET status = 'FAILED' WHERE provider = 'PAYOS' AND provider_order_code = ?",
-          [String(orderCodeInt)]
+          `UPDATE payment_attempts SET status = 'FAILED', last_error = ?, completed_at = NOW()
+           WHERE provider = 'PAYOS' AND provider_order_code = ?`,
+          [err.message.slice(0, 1000), String(orderCodeInt)]
         );
         if (!validateRuntimeConfig(process.env).allowMocks) throw new Error("PayOS is temporarily unavailable");
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
       }
     }
 

@@ -142,12 +142,13 @@ npm --prefix contracts test
 docker compose --env-file .env.pilot -f docker-compose.prod.yml config
 ```
 
-M1 đã bổ sung PayOS-only trong secure mode, webhook idempotency, xác minh email,
-reset mật khẩu, refresh-session rotation/revoke, role assignment có audit,
-Redis rate limit dùng chung và migration có checksum/lock. Các thay đổi này mới
-đủ cho gate kỹ thuật nội bộ; vẫn phải chạy PayOS sandbox, SMTP thật và E2E trên
-môi trường pilot trước khi nhận tiền thật.
+M1 đã bổ sung PayOS-only, auth recovery và release pipeline. M2 bổ sung order
+lifecycle có version/history, double-entry ledger bất biến, payment fulfillment,
+refund/quarantine, cleanup inventory idempotent và reconciliation back-office.
+Các thay đổi này mới đủ cho gate kỹ thuật nội bộ; vẫn phải chạy PayOS sandbox,
+SMTP thật, testnet E2E và các milestone M3–M7 trước khi nhận tiền thật.
 
 Xem [Pilot runbook](docs/PILOT_RUNBOOK.md) và
 [quy trình backup/restore](docs/BACKUP_RESTORE.md) trước khi triển khai. Chi tiết
-M1 nằm tại [M1 release notes](docs/M1_RELEASE_NOTES.md).
+nằm tại [M1 release notes](docs/M1_RELEASE_NOTES.md) và
+[M2 release notes](docs/M2_RELEASE_NOTES.md).

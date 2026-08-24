@@ -34,6 +34,8 @@ function completeSecureEnv() {
     WORKER_CONCURRENCY: "2",
     OUTBOX_POLL_INTERVAL_MS: "5000",
     OUTBOX_PROCESSING_LEASE_MS: "120000",
+    RECONCILIATION_INTERVAL_MS: "86400000",
+    PLATFORM_FEE_PERCENT: "5",
     DB_PASSWORD: "database-secret",
     REDIS_PASSWORD: "redis-secret",
   };
@@ -74,6 +76,8 @@ test("secure payment router exposes PayOS only", async () => {
     getOrderStatus: (_req, res) => res.json({ route: "status" }),
     createPayOSLink: (_req, res) => res.json({ route: "payos" }),
     handlePayOSWebhook: (_req, res) => res.json({ route: "payos-webhook" }),
+    requestRefund: (_req, res) => res.sendStatus(201),
+    completeRefund: (_req, res) => res.sendStatus(204),
     getVietQR: (_req, res) => { calls.push("vietqr"); res.json({ route: "vietqr" }); },
     getVNPayUrl: (_req, res) => { calls.push("vnpay"); res.json({ route: "vnpay" }); },
     handleWebhook: (_req, res) => { calls.push("generic"); res.json({ route: "generic" }); },
@@ -103,6 +107,8 @@ test("development payment router keeps explicit legacy routes", async () => {
     getOrderStatus: (_req, res) => res.sendStatus(204),
     createPayOSLink: (_req, res) => res.sendStatus(204),
     handlePayOSWebhook: (_req, res) => res.sendStatus(204),
+    requestRefund: (_req, res) => res.sendStatus(201),
+    completeRefund: (_req, res) => res.sendStatus(204),
     getVietQR: (_req, res) => res.json({ provider: "VIETQR" }),
     getVNPayUrl: (_req, res) => res.json({ provider: "VNPAY" }),
     handleWebhook: (_req, res) => res.sendStatus(204),
@@ -165,7 +171,7 @@ test("invalid payment webhook input is classified as a client error", () => {
   );
   assert.throws(
     () => validatePaymentAgainstOrder(
-      { order_code: "VTK-1", final_amount: 100000, status: "PENDING" },
+      { order_code: "VTK-1", final_amount: 100000, status: "PENDING_PAYMENT" },
       { orderCode: "VTK-1", transactionId: "txn-1", amount: 1, currency: "VND", status: "PAID" }
     ),
     (error) => error.statusCode === 400 && /amount/i.test(error.message)

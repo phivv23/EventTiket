@@ -103,9 +103,10 @@ class CheckinService {
 
       // 6. Transactional Outbox event (Outbox poller will dispatch to BullMQ)
       await connection.query(
-        `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status)
-         VALUES (UUID(), 'TICKET', ?, 'MARK_TICKET_USED', ?, 'PENDING')`,
+        `INSERT INTO outbox_events (id, event_key, aggregate_type, aggregate_id, event_type, payload, status)
+         VALUES (UUID(), ?, 'TICKET', ?, 'MARK_TICKET_USED', ?, 'PENDING')`,
         [
+          `MARK_TICKET_USED:${checkinId}`,
           ticketId,
           JSON.stringify({
             ticketId,
@@ -288,9 +289,10 @@ class CheckinService {
 
           // Transactional Outbox event (Outbox poller will dispatch to BullMQ)
           await connection.query(
-            `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status)
-             VALUES (UUID(), 'TICKET', ?, 'MARK_TICKET_USED', ?, 'PENDING')`,
+            `INSERT INTO outbox_events (id, event_key, aggregate_type, aggregate_id, event_type, payload, status)
+             VALUES (UUID(), ?, 'TICKET', ?, 'MARK_TICKET_USED', ?, 'PENDING')`,
             [
+              `MARK_TICKET_USED:${scanId}`,
               ticketId,
               JSON.stringify({
                 ticketId,

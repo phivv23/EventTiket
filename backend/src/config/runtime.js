@@ -32,6 +32,8 @@ const REQUIRED_SECURE_KEYS = [
   "OUTBOX_POLL_INTERVAL_MS",
   "OUTBOX_PROCESSING_LEASE_MS",
   "WORKER_CONCURRENCY",
+  "RECONCILIATION_INTERVAL_MS",
+  "PLATFORM_FEE_PERCENT",
 ];
 
 function normalizePem(value) {
@@ -53,10 +55,14 @@ function validateRuntimeConfig(env = process.env) {
   if (secureMode && env.PII_ENCRYPTION_KEY === env.CREDENTIAL_ENCRYPTION_KEY) {
     throw new Error("PII and credential encryption keys must be independent");
   }
-  for (const key of ["CHAIN_ID", "BLOCKCHAIN_CONFIRMATIONS", "WORKER_CONCURRENCY", "OUTBOX_POLL_INTERVAL_MS", "OUTBOX_PROCESSING_LEASE_MS"]) {
+  for (const key of ["CHAIN_ID", "BLOCKCHAIN_CONFIRMATIONS", "WORKER_CONCURRENCY", "OUTBOX_POLL_INTERVAL_MS", "OUTBOX_PROCESSING_LEASE_MS", "RECONCILIATION_INTERVAL_MS"]) {
     if (secureMode && (!Number.isInteger(Number(env[key])) || Number(env[key]) <= 0)) {
       throw new Error(`Invalid required pilot configuration: ${key}`);
     }
+  }
+  const platformFeePercent = Number(env.PLATFORM_FEE_PERCENT || 5);
+  if (secureMode && (!Number.isFinite(platformFeePercent) || platformFeePercent < 0 || platformFeePercent > 100)) {
+    throw new Error("Invalid required pilot configuration: PLATFORM_FEE_PERCENT must be between 0 and 100");
   }
   return {
     appMode,
@@ -70,6 +76,8 @@ function validateRuntimeConfig(env = process.env) {
     observabilityToken: env.OBSERVABILITY_TOKEN || null,
     trustProxy: Number(env.TRUST_PROXY || (secureMode ? 1 : 0)),
     blockchainConfirmations: Number(env.BLOCKCHAIN_CONFIRMATIONS || (secureMode ? 2 : 1)),
+    reconciliationIntervalMs: Number(env.RECONCILIATION_INTERVAL_MS || 86400000),
+    platformFeePercent,
   };
 }
 

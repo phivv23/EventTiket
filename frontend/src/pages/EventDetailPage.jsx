@@ -57,7 +57,7 @@ export default function EventDetailPage() {
   // Payment Modal State
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [paymentData, setPaymentData] = useState(null);
-  const [paymentStatus, setPaymentStatus] = useState("PENDING");
+  const [paymentStatus, setPaymentStatus] = useState("PENDING_PAYMENT");
   const [paymentStatusError, setPaymentStatusError] = useState("");
   const [copiedMemo, setCopiedMemo] = useState(false);
   const [paymentCountdown, setPaymentCountdown] = useState(900); // 15 mins (900s)
@@ -105,7 +105,7 @@ export default function EventDetailPage() {
     if (!showPaymentModal || !paymentData?.orderId) return;
 
     setPaymentCountdown(900);
-    setPaymentStatus("PENDING");
+    setPaymentStatus("PENDING_PAYMENT");
     setPaymentStatusError("");
     const countdownTimer = setInterval(() => {
       setPaymentCountdown((prev) => (prev > 0 ? prev - 1 : 0));
@@ -117,11 +117,11 @@ export default function EventDetailPage() {
         const statusRes = await api.get(`/payments/${paymentData.orderId}/status`);
         const nextStatus = statusRes.data?.data?.status || statusRes.data?.status;
         if (nextStatus) setPaymentStatus(nextStatus);
-        if (nextStatus === "PAID") {
+        if (nextStatus === "FULFILLED") {
           clearInterval(statusPoller);
           clearInterval(countdownTimer);
           setShowPaymentModal(false);
-          toast.success("Thanh toán thành công! Vé RTB đã được phát hành và ghi nhận vào ví của bạn.");
+          toast.success("Thanh toán và phát hành RTB đã hoàn tất. Quyền vé đã được ghi nhận vào ví của bạn.");
           navigate("/my-tickets?orderStatus=success");
         } else if (["FAILED", "CANCELLED", "EXPIRED"].includes(nextStatus)) {
           clearInterval(statusPoller);
@@ -262,6 +262,8 @@ export default function EventDetailPage() {
         categoryId: selectedCategory,
         quantity,
         paymentMethod,
+        seatId: selectedSeat?.id,
+        lockToken: seatLockToken,
       });
 
       const orderData = res.data;
@@ -639,7 +641,9 @@ export default function EventDetailPage() {
                 {paymentStatus === "FAILED" && "Thanh toán thất bại. Bạn có thể đóng cửa sổ và tạo lại đơn."}
                 {paymentStatus === "CANCELLED" && "Giao dịch đã bị hủy. Không chuyển tiền cho đơn này."}
                 {paymentStatus === "EXPIRED" && "Đơn đã hết hạn giữ chỗ. Vui lòng tạo đơn mới."}
-                {!["FAILED", "CANCELLED", "EXPIRED"].includes(paymentStatus) && "Đang chờ cổng thanh toán xác nhận giao dịch."}
+                {paymentStatus === "PENDING_PAYMENT" && "Đang chờ cổng thanh toán xác nhận giao dịch."}
+                {paymentStatus === "PAID" && "Đã xác minh thanh toán, đang ghi sổ giao dịch."}
+                {paymentStatus === "FULFILLING" && "Thanh toán đã xác minh. Hệ thống đang phát hành quyền vé trên blockchain."}
               </span>
             </div>
             {paymentStatusError && <p role="status" className="text-center text-[11px] text-slate-400">{paymentStatusError}</p>}

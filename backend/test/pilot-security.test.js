@@ -31,7 +31,7 @@ test("asymmetric QR signatures can be verified with public key only", () => {
 
 test("payment webhook validation rejects amount and currency mismatch", () => {
   const { validatePaymentAgainstOrder } = require("../src/services/paymentValidation");
-  const order = { order_code: "VTK-1", final_amount: "100000", status: "PENDING" };
+  const order = { order_code: "VTK-1", final_amount: "100000", status: "PENDING_PAYMENT" };
   const base = { orderCode: "VTK-1", amount: 100000, currency: "VND", status: "PAID", transactionId: "txn-1" };
   assert.throws(() => validatePaymentAgainstOrder(order, { ...base, amount: 90000 }), /amount/i);
   assert.throws(() => validatePaymentAgainstOrder(order, { ...base, currency: "USD" }), /currency/i);

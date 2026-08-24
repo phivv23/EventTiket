@@ -10,7 +10,7 @@ class TicketService {
   /**
    * Primary Purchase: Buy RTB
    */
-  async purchaseRTB(userId, { eventId, categoryId, quantity = 1, paymentMethod = "MOCK_BANK", seatId, lockToken }) {
+  async purchaseRTB(userId, { eventId, categoryId, quantity = 1, paymentMethod = "PAYOS", seatId, lockToken }) {
     const { validateRuntimeConfig } = require("../config/runtime");
     const { assertPurchasePaymentMethod } = require("./paymentProviderPolicy");
     const runtime = validateRuntimeConfig(process.env);
@@ -26,6 +26,9 @@ class TicketService {
       );
       if (categories.length === 0) throw new Error("Ticket category not found");
       const category = categories[0];
+      if (quantity > Number(category.max_per_order || 4)) {
+        throw new Error(`Số lượng vượt giới hạn ${category.max_per_order || 4} vé cho mỗi đơn hàng.`);
+      }
 
       const [saleWindows] = await connection.query(
         `SELECT sp.id FROM sales_phases sp JOIN events e ON e.id = sp.event_id
@@ -47,7 +50,8 @@ class TicketService {
         if (!seats.length) throw new Error("Seat does not belong to this event");
         const [reserved] = await connection.query(
           `SELECT oi.id FROM order_items oi JOIN orders o ON o.id = oi.order_id
-           WHERE oi.seat_id = ? AND o.status IN ('PENDING','PAID') LIMIT 1 FOR UPDATE`,
+           WHERE oi.seat_id = ? AND o.status IN ('PENDING_PAYMENT','PAID','FULFILLING','FULFILLED','REFUND_PENDING')
+           LIMIT 1 FOR UPDATE`,
           [seatId]
         );
         if (reserved.length) throw new Error("Seat is already reserved or sold");
@@ -61,7 +65,7 @@ class TicketService {
       const [existingUserPurchases] = await connection.query(
         `SELECT COALESCE(SUM(oi.quantity), 0) as count FROM orders o
          JOIN order_items oi ON o.id = oi.order_id
-         WHERE o.event_id = ? AND o.status IN ('PAID', 'PENDING') AND o.user_id IN (
+         WHERE o.event_id = ? AND o.status IN ('PENDING_PAYMENT','PAID','FULFILLING','FULFILLED','REFUND_PENDING') AND o.user_id IN (
            SELECT member_id FROM (
              SELECT ? AS member_id
              UNION SELECT h.head_user_id FROM households h
@@ -88,12 +92,16 @@ class TicketService {
       const orderId = "ord-" + uuidv4().slice(0, 8);
       const orderCode = `VTK-${Date.now()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
       const totalAmount = category.base_price * quantity;
-      const initialStatus = paymentMethod === "MOCK_BANK" ? "PAID" : "PENDING";
+      const initialStatus = "PENDING_PAYMENT";
+      const seatLockHash = seatId
+        ? crypto.createHash("sha256").update(lockToken).digest("hex")
+        : null;
 
       await connection.query(
-        `INSERT INTO orders (id, order_code, user_id, event_id, total_amount, final_amount, status, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 15 MINUTE))`,
-        [orderId, orderCode, userId, eventId, totalAmount, totalAmount, initialStatus]
+        `INSERT INTO orders
+         (id, order_code, user_id, event_id, total_amount, final_amount, status, expires_at, seat_lock_token_hash, lock_expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 15 MINUTE), ?, DATE_ADD(NOW(), INTERVAL 15 MINUTE))`,
+        [orderId, orderCode, userId, eventId, totalAmount, totalAmount, initialStatus, seatLockHash]
       );
 
       // 4. Create Order Item & Payment record
@@ -104,12 +112,12 @@ class TicketService {
         [orderItemId, orderId, categoryId, seatId || null, category.base_price, quantity, totalAmount]
       );
 
-      if (paymentMethod === "MOCK_BANK") {
-        await connection.query(
-          `INSERT INTO payments (id, order_id, payment_method, transaction_id, amount, status)
-           VALUES (UUID(), ?, 'MOCK_BANK', ?, ?, 'SUCCESS')`,
-          [orderId, `DEV-MOCK-${uuidv4()}`, totalAmount]
+      if (seatId) {
+        const [seatClaim] = await connection.query(
+          "UPDATE seats SET status = 'LOCKED' WHERE id = ? AND status = 'AVAILABLE'",
+          [seatId]
         );
+        if (Number(seatClaim.affectedRows) !== 1) throw new Error("Seat is no longer available");
       }
 
       // 5. Deduct inventory
@@ -132,26 +140,6 @@ class TicketService {
 
         createdRTBs.push(rtbId);
 
-        if (initialStatus === "PAID") {
-          // Transactional Outbox event
-          await connection.query(
-            `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status)
-             VALUES (UUID(), 'RTB', ?, 'MINT_RTB', ?, 'PENDING')`,
-            [
-              rtbId,
-              JSON.stringify({
-                rtbId,
-                toAddress: userWalletAddress,
-                eventId,
-                categoryId,
-                originalPrice: category.base_price,
-                expiresAt,
-              }),
-            ]
-          );
-
-          // Outbox poller will dispatch this to BullMQ (no direct queue push to avoid duplicates)
-        }
       }
 
       await connection.commit();
@@ -188,6 +176,7 @@ class TicketService {
       const [rtbs] = await connection.query("SELECT * FROM rtbs WHERE id = ? FOR UPDATE", [rtbId]);
       if (rtbs.length === 0) throw new Error("RTB not found");
       const rtb = rtbs[0];
+      if (rtb.quarantined_at) throw new Error("RTB is quarantined by a pending refund");
 
       // Check ownership
       if (rtb.owner_wallet.toLowerCase() !== userWalletAddress.toLowerCase()) {
@@ -211,9 +200,9 @@ class TicketService {
 
       // Outbox Event & BullMQ Job
       await connection.query(
-        `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status)
-         VALUES (UUID(), 'RTT', ?, 'CONVERT_RTB_TO_RTT', ?, 'PENDING')`,
-        [rttId, JSON.stringify({ rtbId, rttId, rtbTokenId: rtb.token_id || 1 })]
+        `INSERT INTO outbox_events (id, event_key, aggregate_type, aggregate_id, event_type, payload, status)
+         VALUES (UUID(), ?, 'RTT', ?, 'CONVERT_RTB_TO_RTT', ?, 'PENDING')`,
+        [`CONVERT_RTB_TO_RTT:${rttId}`, rttId, JSON.stringify({ rtbId, rttId, rtbTokenId: rtb.token_id })]
       );
 
       // Outbox poller will dispatch this to BullMQ
@@ -251,6 +240,7 @@ class TicketService {
       const [rtts] = await connection.query("SELECT * FROM rtts WHERE id = ? FOR UPDATE", [rttId]);
       if (rtts.length === 0) throw new Error("RTT not found");
       const rtt = rtts[0];
+      if (rtt.quarantined_at) throw new Error("RTT is quarantined by a pending refund");
 
       // Check ownership
       if (rtt.owner_wallet.toLowerCase() !== userWalletAddress.toLowerCase()) {
@@ -417,6 +407,7 @@ class TicketService {
       const [rtts] = await connection.query("SELECT * FROM rtts WHERE id = ? FOR UPDATE", [rttId]);
       if (rtts.length === 0) throw new Error("RTT not found");
       const rtt = rtts[0];
+      if (rtt.quarantined_at) throw new Error("RTT is quarantined by a pending refund");
 
       if (rtt.owner_wallet.toLowerCase() !== fromWalletAddress.toLowerCase()) {
         throw new Error("Unauthorized: You do not own this RTT");
@@ -445,9 +436,9 @@ class TicketService {
 
       // Outbox event & BullMQ Job
       await connection.query(
-        `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status)
-         VALUES (UUID(), 'RTT', ?, 'TRANSFER_RTT', ?, 'PENDING')`,
-        [rttId, JSON.stringify({ rttId, fromAddress: fromWalletAddress, toAddress: recipientWalletAddress, tokenId: rtt.token_id || 1 })]
+        `INSERT INTO outbox_events (id, event_key, aggregate_type, aggregate_id, event_type, payload, status)
+         VALUES (UUID(), ?, 'RTT', ?, 'TRANSFER_RTT', ?, 'PENDING')`,
+        [`TRANSFER_RTT:${transferId}`, rttId, JSON.stringify({ rttId, fromAddress: fromWalletAddress, toAddress: recipientWalletAddress, tokenId: rtt.token_id })]
       );
 
       // Outbox poller will dispatch this to BullMQ
@@ -472,6 +463,10 @@ class TicketService {
     );
     if (tickets.length === 0) throw new Error("Ticket not found or unauthorized");
     const ticket = tickets[0];
+
+    if (ticket.quarantined_at) {
+      throw new Error("Ticket is quarantined by a pending refund");
+    }
 
     if (ticket.status !== "ACTIVE") {
       throw new Error(`Ticket is not active (status: ${ticket.status})`);

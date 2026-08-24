@@ -217,9 +217,9 @@ class MarketplaceService {
 
       // 4. Outbox Event for Smart Contract Operator Resale Execution (Dispatched via OutboxPoller)
       await connection.query(
-        `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status)
-         VALUES (UUID(), 'LISTING', ?, 'EXECUTE_OPERATOR_SALE', ?, 'PENDING')`,
-        [listingId, JSON.stringify({ listingId, rttId: listing.asset_id, buyerAddress: buyerWalletAddress, feeAmount: listing.fee_amount })]
+        `INSERT INTO outbox_events (id, event_key, aggregate_type, aggregate_id, event_type, payload, status)
+         VALUES (UUID(), ?, 'LISTING', ?, 'EXECUTE_OPERATOR_SALE', ?, 'PENDING')`,
+        [`EXECUTE_OPERATOR_SALE:${listingId}`, listingId, JSON.stringify({ listingId, rttId: listing.asset_id, buyerAddress: buyerWalletAddress, feeAmount: listing.fee_amount })]
       );
 
       await connection.commit();

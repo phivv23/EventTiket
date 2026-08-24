@@ -13,7 +13,8 @@ test("verified payment writes a receipt and one payment/outbox transaction", asy
           id: "order-1",
           order_code: "VTK-1",
           final_amount: "100000",
-          status: "PENDING",
+          status: "PENDING_PAYMENT",
+          status_version: 0,
           user_email: "user@example.com",
           user_id: "user-1",
           event_name: "Event",
@@ -36,6 +37,8 @@ test("verified payment writes a receipt and one payment/outbox transaction", asy
   const service = new PaymentService({
     pool: { async getConnection() { return connection; } },
     emailService: { async sendOrderConfirmationEmail() {} },
+    lifecycleService: { async transition(_connection, order, status) { return { ...order, status, status_version: Number(order.status_version || 0) + 1 }; } },
+    ledgerService: { async postCharge() {} },
   });
 
   const result = await service.processPaymentWebhook({
@@ -50,7 +53,7 @@ test("verified payment writes a receipt and one payment/outbox transaction", asy
     providerOrderCode: "123456",
   });
 
-  assert.equal(result.status, "PAID");
+  assert.equal(result.status, "FULFILLING");
   assert.equal(calls.filter((call) => call.sql.includes("INSERT INTO payments")).length, 1);
   assert.equal(calls.filter((call) => call.sql.includes("INSERT INTO outbox_events")).length, 1);
   assert.equal(calls.filter((call) => call.sql.includes("INSERT IGNORE INTO webhook_receipts")).length, 1);
@@ -94,7 +97,8 @@ test("processed receipt returns its stored response without another payment", as
 test("one hundred identical webhooks create exactly one payment and one outbox event", async () => {
   const { PaymentService } = require("../src/services/payment.service");
   const state = {
-    orderStatus: "PENDING",
+    orderStatus: "PENDING_PAYMENT",
+    orderVersion: 0,
     receipt: null,
     paymentInserts: 0,
     outboxInserts: 0,
@@ -105,6 +109,7 @@ test("one hundred identical webhooks create exactly one payment and one outbox e
       if (sql.includes("FROM orders o") && sql.includes("FOR UPDATE")) {
         return [[{
           id: "order-1", order_code: "VTK-1", final_amount: "100000", status: state.orderStatus,
+          status_version: state.orderVersion,
           user_email: "user@example.com", user_id: "user-1", event_name: "Event",
           event_id: "event-1", wallet_address: "0x0000000000000000000000000000000000000001",
           payos_order_code: "123456",
@@ -115,7 +120,6 @@ test("one hundred identical webhooks create exactly one payment and one outbox e
         return [{ affectedRows: state.receipt.status === "PROCESSING" ? 1 : 0 }, []];
       }
       if (sql.includes("FROM webhook_receipts") && sql.includes("FOR UPDATE")) return [[state.receipt], []];
-      if (sql.includes("UPDATE orders SET status = 'PAID'")) state.orderStatus = "PAID";
       if (sql.includes("INSERT INTO payments")) state.paymentInserts += 1;
       if (sql.includes("SELECT * FROM rtbs")) {
         return [[{ id: "rtb-1", category_id: "category-1", original_price: "100000", expires_at: "2026-12-01" }], []];
@@ -132,6 +136,12 @@ test("one hundred identical webhooks create exactly one payment and one outbox e
   const service = new PaymentService({
     pool: { async getConnection() { return connection; } },
     emailService: { async sendOrderConfirmationEmail() {} },
+    lifecycleService: { async transition(_connection, order, status) {
+      state.orderStatus = status;
+      state.orderVersion += 1;
+      return { ...order, status, status_version: state.orderVersion };
+    } },
+    ledgerService: { async postCharge() {} },
   });
   const webhook = {
     orderCode: "VTK-1", transactionId: "payos-transaction-1", amount: 100000,

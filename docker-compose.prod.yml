@@ -46,6 +46,8 @@ x-backend-environment: &backend-environment
   OUTBOX_POLL_INTERVAL_MS: ${OUTBOX_POLL_INTERVAL_MS:-5000}
   OUTBOX_PROCESSING_LEASE_MS: ${OUTBOX_PROCESSING_LEASE_MS:-120000}
   WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+  RECONCILIATION_INTERVAL_MS: ${RECONCILIATION_INTERVAL_MS:-86400000}
+  PLATFORM_FEE_PERCENT: ${PLATFORM_FEE_PERCENT:-5}
 
 x-backend-service: &backend-service
   build:
@@ -152,6 +154,20 @@ services:
     healthcheck:
       disable: true
     stop_grace_period: 2m
+
+  reconciliation:
+    <<: *backend-service
+    command: ["node", "src/reconcile.js"]
+    environment:
+      <<: *backend-environment
+      PROCESS_ROLE: reconciliation
+    healthcheck:
+      test: ["CMD-SHELL", "ps | grep -q '[n]ode src/reconcile.js'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    stop_grace_period: 30s
 
   frontend:
     build:

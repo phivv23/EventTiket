@@ -26,12 +26,23 @@ import {
   Zap,
   Key,
   Download,
+  AlertTriangle,
 } from "lucide-react";
+
+const OPERATION_LABELS = {
+  PAYMENT_MISMATCH: "Sai lệch thanh toán",
+  LEDGER_IMBALANCE: "Sổ cái mất cân bằng",
+  FULFILLMENT_TIMEOUT: "Phát hành vé quá hạn",
+  REFUND_PENDING: "Hoàn tiền chờ xử lý",
+  OUTBOX_CHAIN_MISMATCH: "Outbox lệch blockchain",
+  PROVIDER_TIMEOUT: "Cổng thanh toán timeout",
+};
 
 export default function OrganizerDashboardPage() {
   const { user } = useAuth();
   const toast = useToast();
   const [analytics, setAnalytics] = useState(null);
+  const [operationalIssues, setOperationalIssues] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [activeTab, setActiveTab] = useState("overview"); // "overview" | "bank"
@@ -63,11 +74,15 @@ export default function OrganizerDashboardPage() {
 
   const fetchAnalyticsAndSettings = async () => {
     try {
-      const [res, bankRes] = await Promise.all([
+      const [res, bankRes, issuesRes] = await Promise.all([
         api.get("/organizer/analytics"),
         api.get("/organizer/bank-settings").catch(() => ({ data: null })),
+        user?.role === "ADMIN"
+          ? api.get("/organizer/operations/issues").catch(() => ({ data: [] }))
+          : Promise.resolve({ data: [] }),
       ]);
       setAnalytics(res.data);
+      setOperationalIssues(issuesRes.data || []);
       if (bankRes.data) {
         setBankSettings({
           bankId: bankRes.data.bankId || "MB",
@@ -223,6 +238,18 @@ export default function OrganizerDashboardPage() {
         >
           <Building2 className="w-3.5 h-3.5" /> Cấu hình VietQR & Cổng PayOS
         </button>
+        {user?.role === "ADMIN" && (
+          <button
+            onClick={() => setActiveTab("operations")}
+            className={`px-4 py-2 rounded-2xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+              activeTab === "operations"
+                ? "bg-rose-600 text-white shadow-md shadow-rose-600/30"
+                : "bg-slate-900 text-slate-400 hover:text-white"
+            }`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5" /> Hàng đợi vận hành ({operationalIssues.length})
+          </button>
+        )}
       </div>
 
       {/* TAB 1: OVERVIEW */}
@@ -553,6 +580,39 @@ export default function OrganizerDashboardPage() {
               {savingBank ? "Đang lưu cấu hình..." : "Lưu cấu hình nhận tiền"}
             </button>
           </form>
+        </div>
+      )}
+
+      {activeTab === "operations" && user?.role === "ADMIN" && (
+        <div className="space-y-4">
+          <div className="glass-card p-6 rounded-3xl border border-slate-800">
+            <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <AlertTriangle className="w-5 h-5 text-amber-400" /> Hàng đợi đối soát M2
+            </h3>
+            <p className="mt-1 text-xs text-slate-400">Các sai lệch được reconciliation phát hiện tự động; không tự sửa hoặc ghi đè giao dịch tài chính.</p>
+          </div>
+          {operationalIssues.length === 0 ? (
+            <div className="glass-card p-8 rounded-3xl border border-emerald-500/20 text-center text-sm text-emerald-300">
+              Không có sai lệch đang mở.
+            </div>
+          ) : (
+            <div className="grid gap-3">
+              {operationalIssues.map((issue) => (
+                <div key={issue.id} className="glass-card p-4 rounded-2xl border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${issue.severity === "CRITICAL" ? "bg-rose-500/15 text-rose-300" : "bg-amber-500/15 text-amber-300"}`}>
+                        {issue.severity}
+                      </span>
+                      <strong className="text-sm text-white">{OPERATION_LABELS[issue.issue_type] || issue.issue_type}</strong>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-400 font-mono">{issue.entity_type}: {issue.entity_id}</p>
+                  </div>
+                  <span className="text-[11px] text-slate-500">{new Date(issue.detected_at).toLocaleString("vi-VN")}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

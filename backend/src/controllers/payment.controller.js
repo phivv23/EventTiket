@@ -2,9 +2,39 @@ const paymentService = require("../services/payment.service");
 const payosService = require("../services/payos.service");
 const { verifyVNPaySignature, verifyWebhookHMAC } = require("../utils/webhookVerifier");
 const logger = require("../utils/logger");
+const refundService = require("../services/refund.service");
 require("dotenv").config();
 
 class PaymentController {
+  async requestRefund(req, res, next) {
+    try {
+      const data = await refundService.requestRefund({
+        orderId: req.params.orderId,
+        amount: req.body.amount,
+        reason: req.body.reason,
+        requestedBy: req.user.userId,
+        requesterRole: req.user.role,
+        idempotencyKey: req.get("idempotency-key"),
+      });
+      res.status(data.idempotent ? 200 : 201).json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async completeRefund(req, res, next) {
+    try {
+      const data = await refundService.completeRefund({
+        refundId: req.params.refundId,
+        approverId: req.user.userId,
+        providerReference: req.body.providerReference,
+      });
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async getVietQR(req, res, next) {
     try {
       const data = await paymentService.generateVietQRPayload(req.params.orderId, req.user.userId);
@@ -130,7 +160,9 @@ class PaymentController {
     try {
       const pool = require("../config/database");
       const [orders] = await pool.query(
-        "SELECT id, order_code, status, final_amount, created_at, expires_at FROM orders WHERE id = ? AND user_id = ?",
+        `SELECT id, order_code, status, final_amount, created_at, expires_at,
+         paid_at, fulfilling_at, fulfilled_at, cancelled_at, failure_code
+         FROM orders WHERE id = ? AND user_id = ?`,
         [req.params.orderId, req.user.userId]
       );
       if (orders.length === 0) {

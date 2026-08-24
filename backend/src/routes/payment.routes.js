@@ -1,4 +1,7 @@
 const express = require("express");
+const validate = require("../middlewares/validate");
+const { authorize } = require("../middlewares/auth.middleware");
+const { refundRequestSchema, completeRefundSchema } = require("../validators/schemas");
 
 function createPaymentRouter({ secureMode, paymentController, authenticate }) {
   const router = express.Router();
@@ -10,6 +13,8 @@ function createPaymentRouter({ secureMode, paymentController, authenticate }) {
 
   router.get("/:orderId/status", authenticate, paymentController.getOrderStatus);
   router.get("/:orderId/payos", authenticate, paymentController.createPayOSLink);
+  router.post("/orders/:orderId/refunds", authenticate, validate({ body: refundRequestSchema }), paymentController.requestRefund);
+  router.post("/refunds/:refundId/complete", authenticate, authorize("ADMIN"), validate({ body: completeRefundSchema }), paymentController.completeRefund);
   router.post("/payos-webhook", paymentController.handlePayOSWebhook);
 
   if (secureMode) {

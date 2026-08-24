@@ -8,6 +8,7 @@ const redisConfig = redis.redisConfig || {
 };
 const blockchainRelayer = require("../blockchain/relayer");
 const pool = require("../config/database");
+const fulfillmentService = require("../services/fulfillment.service");
 
 const BLOCKCHAIN_QUEUE_NAME = "blockchain-queue";
 
@@ -54,6 +55,7 @@ function createBlockchainWorker() {
 
       // Mark outbox event as PROCESSED
       await pool.query("UPDATE outbox_events SET status = 'PROCESSED', updated_at = NOW() WHERE aggregate_id = ? AND event_type = 'MINT_RTB'", [rtbId]);
+      await fulfillmentService.finalizeOrderForRTB(rtbId);
       console.log(`[BullMQ Worker] Successfully minted RTB ${rtbId} on-chain. TX: ${result.txHash}`);
     } else if (type === "CONVERT_RTB_TO_RTT") {
       const { rtbId, rttId, rtbTokenId } = payload;

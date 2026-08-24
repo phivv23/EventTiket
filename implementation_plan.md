@@ -123,6 +123,25 @@ xác nhận trên môi trường bên ngoài trước khi đóng gate phát hàn
 - E2E pass cho success, duplicate webhook, expired order, wrong amount, refund và provider timeout.
 - Không cấp vé trước payment verified.
 
+**Quyết định triển khai M2 (2026-08-25)**
+
+**Trạng thái:** code và gate cục bộ đã hoàn tất; PayOS sandbox, testnet E2E và
+release CI bên ngoài vẫn phải pass trước R0.
+
+- Mỗi nghiệp vụ tài chính tạo một `ledger_transactions` duy nhất và nhiều dòng
+  `ledger_entries` debit/credit; tổng debit phải bằng tổng credit trước khi commit.
+- Charge được tách thành PayOS clearing, platform fee và organizer payable. Refund
+  đảo đúng các dòng charge gốc; payout chỉ tiêu thụ organizer payable đã đối soát.
+- Refund là quy trình back-office có phê duyệt và provider reference; không giả lập
+  gọi hoàn tiền PayOS trong `pilot|production`.
+- Order hết hạn dùng claim/row lock và cờ `inventory_released_at` để hoàn inventory,
+  ghế và RTB đúng một lần. Ghế được gắn với order tới hết checkout.
+- Reconciliation tạo `operational_issues` idempotent cho payment mismatch,
+  ledger imbalance, fulfillment timeout, refund pending và outbox/chain mismatch.
+- Thực hiện theo các wave: schema + domain state machine → payment/ledger →
+  expiry/refund/reconciliation API → frontend trạng thái vận hành → migration,
+  integration, concurrency và runtime smoke tests.
+
 ### M3 — Blockchain delivery và custody (Tuần 4–7)
 
 - Chọn production chain bằng ADR dựa trên RPC, finality, chi phí và explorer.

@@ -3,12 +3,14 @@ const ticketService = require("../services/ticket.service");
 class TicketController {
   async purchaseRTB(req, res, next) {
     try {
-      const { eventId, categoryId, quantity, paymentMethod } = req.body;
+      const { eventId, categoryId, quantity, paymentMethod, seatId, lockToken } = req.body;
       const data = await ticketService.purchaseRTB(req.user.userId, {
         eventId,
         categoryId,
         quantity: parseInt(quantity || 1, 10),
         paymentMethod,
+        seatId,
+        lockToken,
       });
       res.status(201).json({ success: true, data });
     } catch (err) {

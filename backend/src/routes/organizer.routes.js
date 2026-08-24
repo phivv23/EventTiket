@@ -5,6 +5,8 @@ const { authenticate, authorize } = require("../middlewares/auth.middleware");
 const validate = require("../middlewares/validate");
 const { createEventSchema, updateBankSettingsSchema, updateEventStatusSchema } = require("../validators/schemas");
 
+router.get("/operations/issues", authenticate, authorize("ADMIN"), organizerController.getOperationalIssues);
+
 // Analytics
 router.get("/analytics", authenticate, authorize("ORGANIZER", "ADMIN"), organizerController.getAnalytics);
 

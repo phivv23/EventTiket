@@ -114,6 +114,16 @@ const updateEventStatusSchema = z.object({
   }),
 });
 
+// === M2 Payments / Refunds ===
+const refundRequestSchema = z.object({
+  amount: z.number().positive("Số tiền hoàn phải lớn hơn 0"),
+  reason: z.string().min(5, "Lý do hoàn tiền tối thiểu 5 ký tự").max(500),
+});
+
+const completeRefundSchema = z.object({
+  providerReference: z.string().min(3, "Mã đối soát hoàn tiền không hợp lệ").max(191),
+});
+
 // === Checkin ===
 const verifyQRSchema = z.object({
   qrPayload: z.union([z.string(), z.object({}).passthrough()]),
@@ -155,6 +165,8 @@ module.exports = {
   createEventSchema,
   updateBankSettingsSchema,
   updateEventStatusSchema,
+  refundRequestSchema,
+  completeRefundSchema,
   verifyQRSchema,
   syncOfflineSchema,
   dischargeBatchSchema,
