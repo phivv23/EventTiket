@@ -59,12 +59,23 @@ jobs:
           --health-interval=5s
           --health-timeout=5s
           --health-retries=20
+      redis:
+        image: redis:7.2.5-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
     env:
       DB_HOST: 127.0.0.1
       DB_PORT: 3306
       DB_USER: root
       DB_PASSWORD: test-password
       DB_NAME: vietticket_db
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6379
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v5
@@ -77,7 +88,7 @@ jobs:
         run: |
           node database/scripts/migrate.js
           node database/scripts/migrate.js
-      - name: Verify M1 schema and history
+      - name: Verify M1-M4 schema and history
         run: node database/scripts/verifyMigration.js
       - name: M2 payment ledger integration
         env:
@@ -87,6 +98,10 @@ jobs:
         env:
           M3_INTEGRATION_DB: "1"
         run: node --test backend/test/m3-db-integration.test.js
+      - name: M4 secure check-in integration
+        env:
+          M4_INTEGRATION_DB: "1"
+        run: node --test backend/test/m4-db-integration.test.js
 
   dependency-audit:
     runs-on: ubuntu-latest

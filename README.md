@@ -157,9 +157,11 @@ refund/quarantine, cleanup inventory idempotent và reconciliation back-office.
 M3 đã bổ sung Avalanche ADR, release manifest, worker-only signer, operation-key
 mint, nonce/attempt/receipt lifecycle, replacement, circuit breaker và
 dropped/reorg reconciliation. Release Fuji `32c2a5ae...689388` cùng canary backend
-mint → convert → register → mark-used đã pass và cho phép bắt đầu M4. PayOS/SMTP
-sandbox, managed signer rehearsal, external contract audit và các milestone M4–M7
-vẫn là điều kiện bắt buộc trước khi nhận tiền thật.
+mint → convert → register → mark-used đã pass. M4 engineering đã bổ sung scanner
+Ed25519 provision/revoke, QR/catalog/receipt có scope, encrypted IndexedDB,
+two-gate concurrency/conflict và metrics; diễn tập thiết bị thật vẫn `NOT RUN`.
+PayOS/SMTP sandbox, managed signer rehearsal, external contract audit và M5–M7 vẫn
+là điều kiện bắt buộc trước khi nhận tiền thật.
 
 Xem [Pilot runbook](docs/PILOT_RUNBOOK.md) và
 [quy trình backup/restore](docs/BACKUP_RESTORE.md) trước khi triển khai. Chi tiết
@@ -168,4 +170,6 @@ nằm tại [M1 release notes](docs/M1_RELEASE_NOTES.md) và
 [M3 blockchain runbook](docs/M3_BLOCKCHAIN_RUNBOOK.md) và
 [ADR Avalanche/custody](docs/adr/0001-avalanche-chain-and-custody.md). Bằng chứng
 Fuji nằm tại [M3 Fuji release evidence](docs/evidence/M3_FUJI_RELEASE_32c2a5ae.md),
-và phạm vi bàn giao tại [M3 → M4 handoff](docs/M3_TO_M4_HANDOFF.md).
+và phạm vi bàn giao tại [M3 → M4 handoff](docs/M3_TO_M4_HANDOFF.md). Các gate M3
+còn mở được khóa tại [M3 remaining gates](docs/M3_REMAINING_GATES.md); quy trình
+gate nằm tại [M4 check-in runbook](docs/M4_CHECKIN_RUNBOOK.md).

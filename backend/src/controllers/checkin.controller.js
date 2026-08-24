@@ -3,8 +3,8 @@ const checkinService = require("../services/checkin.service");
 class CheckinController {
   async verifyQR(req, res, next) {
     try {
-      const { qrPayload, gateId } = req.body;
-      const data = await checkinService.scanAndVerify(req.user.userId, { qrPayload, gateId });
+      const { qrPayload, gateId, deviceId, scanId } = req.body;
+      const data = await checkinService.scanAndVerify(req.user.userId, { qrPayload, gateId, deviceId, scanId, correlationId: req.requestId });
       res.json({ success: data.success, data });
     } catch (err) {
       next(err);
@@ -13,7 +13,7 @@ class CheckinController {
 
   async getRecentCheckins(req, res, next) {
     try {
-      const data = await checkinService.getRecentCheckins();
+      const data = await checkinService.getRecentCheckins(req.user.userId);
       res.json({ success: true, data });
     } catch (err) {
       next(err);
@@ -22,7 +22,7 @@ class CheckinController {
 
   async getStats(req, res, next) {
     try {
-      const data = await checkinService.getCheckinStats();
+      const data = await checkinService.getCheckinStats(req.user.userId);
       res.json({ success: true, data });
     } catch (err) {
       next(err);
@@ -46,12 +46,33 @@ class CheckinController {
 
   async syncOffline(req, res, next) {
     try {
-      const { scans, deviceId, catalogRevision } = req.body;
-      const data = await checkinService.syncOfflineCheckins(req.user.userId, { scans, deviceId, catalogRevision });
+      const { scans, deviceId, catalog } = req.body;
+      const data = await checkinService.syncOfflineCheckins(req.user.userId, { scans, deviceId, catalog, correlationId: req.requestId });
       res.json({ success: true, data });
     } catch (err) {
       next(err);
     }
+  }
+
+  async provisionDevice(req, res, next) {
+    try {
+      const data = await checkinService.provisionDevice(req.user.userId, { ...req.body, correlationId: req.requestId, ipAddress: req.ip });
+      res.status(201).json({ success: true, data });
+    } catch (err) { next(err); }
+  }
+
+  async revokeDevice(req, res, next) {
+    try {
+      const data = await checkinService.revokeDevice(req.user.userId, req.params.deviceId, { correlationId: req.requestId, ipAddress: req.ip });
+      res.json({ success: true, data });
+    } catch (err) { next(err); }
+  }
+
+  async getAssignments(req, res, next) {
+    try {
+      const data = await checkinService.getAssignments(req.user.userId);
+      res.json({ success: true, data });
+    } catch (err) { next(err); }
   }
 }
 

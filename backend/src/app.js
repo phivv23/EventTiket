@@ -151,10 +151,24 @@ app.get("/health/deep", observabilityGuard, async (req, res) => {
 app.get("/metrics", observabilityGuard, async (req, res) => {
   const memoryUsage = process.memoryUsage();
   let pendingOutbox = 0;
+  let checkinConflictsOpen = 0;
+  let checkinRejectedTotal = 0;
+  let checkinProcessingStale = 0;
   try {
     const pool = require("./config/database");
-    const [rows] = await pool.query("SELECT COUNT(*) count FROM outbox_events WHERE status IN ('PENDING','FAILED','PROCESSING')");
-    pendingOutbox = Number(rows[0].count);
+    const [[outboxRows], [attemptRows], [conflictRows]] = await Promise.all([
+      pool.query("SELECT COUNT(*) count FROM outbox_events WHERE status IN ('PENDING','FAILED','PROCESSING')"),
+      pool.query(
+        `SELECT SUM(result = 'REJECTED') rejected_count,
+                SUM(result = 'PROCESSING' AND reported_at < DATE_SUB(NOW(), INTERVAL 2 MINUTE)) stale_count
+         FROM checkin_attempts`
+      ),
+      pool.query("SELECT COUNT(*) count FROM operational_issues WHERE issue_type = 'CHECKIN_CONFLICT' AND status IN ('OPEN','ACKNOWLEDGED')"),
+    ]);
+    pendingOutbox = Number(outboxRows[0]?.count || 0);
+    checkinRejectedTotal = Number(attemptRows[0]?.rejected_count || 0);
+    checkinProcessingStale = Number(attemptRows[0]?.stale_count || 0);
+    checkinConflictsOpen = Number(conflictRows[0]?.count || 0);
   } catch {}
   res.type("text/plain; version=0.0.4").send([
     "# HELP vietticket_uptime_seconds Process uptime", "# TYPE vietticket_uptime_seconds gauge", `vietticket_uptime_seconds ${process.uptime()}`,
@@ -162,6 +176,9 @@ app.get("/metrics", observabilityGuard, async (req, res) => {
     "# TYPE vietticket_http_errors_total counter", `vietticket_http_errors_total ${metrics.errors}`,
     "# TYPE vietticket_process_resident_memory_bytes gauge", `vietticket_process_resident_memory_bytes ${memoryUsage.rss}`,
     "# TYPE vietticket_outbox_pending gauge", `vietticket_outbox_pending ${pendingOutbox}`,
+    "# HELP vietticket_checkin_conflicts_open Unresolved cross-gate check-in conflicts", "# TYPE vietticket_checkin_conflicts_open gauge", `vietticket_checkin_conflicts_open ${checkinConflictsOpen}`,
+    "# HELP vietticket_checkin_rejected_total Persisted rejected check-in attempts", "# TYPE vietticket_checkin_rejected_total counter", `vietticket_checkin_rejected_total ${checkinRejectedTotal}`,
+    "# HELP vietticket_checkin_processing_stale Check-in attempts processing for more than two minutes", "# TYPE vietticket_checkin_processing_stale gauge", `vietticket_checkin_processing_stale ${checkinProcessingStale}`,
   ].join("\n") + "\n");
 });
 

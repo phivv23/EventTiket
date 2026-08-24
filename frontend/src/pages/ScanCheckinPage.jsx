@@ -1,7 +1,14 @@
 import React, { useState, useEffect, useRef } from "react";
 import api from "../services/api";
-import { useAuth } from "../hooks/useAuth";
 import { Html5Qrcode } from "html5-qrcode";
+import {
+  ensureScannerIdentity,
+  loadOfflineState,
+  saveOfflineCatalog,
+  createSignedOfflineScan,
+  clearSyncedScans,
+  verifyServerSignature,
+} from "../services/offlineScannerStore";
 import {
   QrCode,
   ShieldCheck,
@@ -23,31 +30,18 @@ import {
   Volume2,
 } from "lucide-react";
 
-const canonicalize = (value) => {
-  if (Array.isArray(value)) return `[${value.map(canonicalize).join(",")}]`;
-  if (value && typeof value === "object") return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalize(value[key])}`).join(",")}}`;
-  return JSON.stringify(value);
-};
-const decodeBase64Url = (value) => Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-const importEd25519Key = (pem) => crypto.subtle.importKey("spki", Uint8Array.from(atob(pem.replace(/-----[^-]+-----|\s/g, "")), (c) => c.charCodeAt(0)), { name: "Ed25519" }, false, ["verify"]);
-const verifySignature = async (payload, signature, pem) => crypto.subtle.verify("Ed25519", await importEd25519Key(pem), decodeBase64Url(signature), new TextEncoder().encode(canonicalize(payload)));
-
 export default function ScanCheckinPage() {
-  const { user } = useAuth();
   const [qrInput, setQrInput] = useState("");
-  const [gateId, setGateId] = useState("GATE-A-VIP");
+  const [gateId, setGateId] = useState("");
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState(null);
   const [recentLogs, setRecentLogs] = useState([]);
   const [stats, setStats] = useState({ totalScans: 0, successCount: 0, rejectedCount: 0 });
   const [isOfflineMode, setIsOfflineMode] = useState(false);
-  const [eventId] = useState("evt-01");
-  const [deviceId] = useState(() => {
-    const saved = localStorage.getItem("vietticket_scanner_device_id");
-    const id = saved || `scanner-${crypto.randomUUID()}`;
-    localStorage.setItem("vietticket_scanner_device_id", id);
-    return id;
-  });
+  const [eventId, setEventId] = useState("");
+  const [deviceIdentity, setDeviceIdentity] = useState(null);
+  const deviceId = deviceIdentity?.deviceId || "";
+  const [assignments, setAssignments] = useState([]);
 
   // Live Camera State
   const [isCameraActive, setIsCameraActive] = useState(false);
@@ -57,23 +51,10 @@ export default function ScanCheckinPage() {
   const isProcessingRef = useRef(false);
 
   // Offline State
-  const [offlineCatalog, setOfflineCatalog] = useState(() => {
-    try {
-      const saved = localStorage.getItem("vietticket_offline_catalog");
-      return saved ? JSON.parse(saved) : null;
-    } catch (_) {
-      return null;
-    }
-  });
-
-  const [offlineQueue, setOfflineQueue] = useState(() => {
-    try {
-      const saved = localStorage.getItem("vietticket_offline_queue");
-      return saved ? JSON.parse(saved) : [];
-    } catch (_) {
-      return [];
-    }
-  });
+  const [offlineCatalog, setOfflineCatalog] = useState(null);
+  const [serverPublicKey, setServerPublicKey] = useState(null);
+  const [offlineUsed, setOfflineUsed] = useState([]);
+  const [offlineQueue, setOfflineQueue] = useState([]);
 
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState(null);
@@ -92,7 +73,27 @@ export default function ScanCheckinPage() {
   };
 
   useEffect(() => {
-    fetchLogsAndStats();
+    let active = true;
+    (async () => {
+      try {
+        const [identity, offlineState, assignmentRes] = await Promise.all([
+          ensureScannerIdentity(), loadOfflineState(), api.get("/checkins/assignments"),
+        ]);
+        if (!active) return;
+        setDeviceIdentity(identity);
+        setOfflineCatalog(offlineState.catalog);
+        setServerPublicKey(offlineState.serverPublicKey);
+        setOfflineQueue(offlineState.queue || []);
+        setOfflineUsed(offlineState.used || []);
+        const available = (assignmentRes.data || []).filter((assignment) => assignment.active && assignment.deviceId === identity.deviceId && assignment.deviceStatus === "ACTIVE");
+        setAssignments(available);
+        if (available[0]) { setEventId(available[0].eventId); setGateId(available[0].gateId); }
+        fetchLogsAndStats();
+      } catch (error) {
+        setSyncMessage("Không thể khởi tạo kho bảo mật máy quét: " + error.message);
+      }
+    })();
+    return () => { active = false; };
   }, []);
 
   const playSound = (isSuccess) => {
@@ -124,16 +125,23 @@ export default function ScanCheckinPage() {
 
   const handleDownloadCatalog = async () => {
     try {
+      if (!eventId || !gateId || !deviceId) throw new Error("Thiết bị chưa được phân công event/gate");
       const [catalogRes, keyRes] = await Promise.all([
         api.get(`/checkins/events/${eventId}/offline-catalog`, { params: { gateId, deviceId } }),
         api.get("/checkins/public-key"),
       ]);
       const catalogData = catalogRes.data;
       const { signature, ...signedPayload } = catalogData;
-      if (!(await verifySignature(signedPayload, signature, keyRes.data.publicKey))) throw new Error("Chữ ký catalog không hợp lệ");
-      const storedCatalog = { ...catalogData, publicKey: keyRes.data.publicKey };
-      setOfflineCatalog(storedCatalog);
-      localStorage.setItem("vietticket_offline_catalog", JSON.stringify(storedCatalog));
+      if (!(await verifyServerSignature(signedPayload, signature, keyRes.data.publicKey))) throw new Error("Chữ ký catalog không hợp lệ");
+      if (catalogData.keyVersion !== keyRes.data.keyVersion) throw new Error("Phiên bản khóa catalog không còn được tin cậy");
+      const now = Date.now();
+      if (
+        catalogData.eventId !== eventId || catalogData.gateId !== gateId || catalogData.deviceId !== deviceId ||
+        now < new Date(catalogData.issuedAt).getTime() || now > new Date(catalogData.expiresAt).getTime()
+      ) throw new Error("Phạm vi hoặc thời hạn catalog không hợp lệ");
+      await saveOfflineCatalog(catalogData, keyRes.data.publicKey);
+      setOfflineCatalog(catalogData);
+      setServerPublicKey(keyRes.data.publicKey);
       setSyncMessage(`Đã tải trước ${catalogData.tickets.length} vé vào bộ nhớ máy quét ngoại tuyến`);
       setTimeout(() => setSyncMessage(null), 4000);
     } catch (err) {
@@ -145,12 +153,14 @@ export default function ScanCheckinPage() {
     if (offlineQueue.length === 0) return;
     setSyncing(true);
     try {
-      const res = await api.post("/checkins/sync-offline", { scans: offlineQueue, deviceId, catalogRevision: offlineCatalog.revision });
+      if (!offlineCatalog) throw new Error("Không có catalog đã ký để đối chiếu");
+      const res = await api.post("/checkins/sync-offline", { scans: offlineQueue, deviceId, catalog: offlineCatalog });
       setSyncMessage(
         `Đồng bộ hoàn tất: ${res.data.processedSuccess} thành công, ${res.data.alreadyUsed} trùng lặp`
       );
-      setOfflineQueue([]);
-      localStorage.removeItem("vietticket_offline_queue");
+      const completedIds = (res.data.results || []).map((result) => result.scanId);
+      const state = await clearSyncedScans(completedIds);
+      setOfflineQueue(state.queue);
       fetchLogsAndStats();
       setTimeout(() => setSyncMessage(null), 5000);
     } catch (err) {
@@ -182,16 +192,16 @@ export default function ScanCheckinPage() {
     if (isOfflineMode) {
       const { signature, ...signedQrPayload } = parsedPayload;
       const ticketId = parsedPayload.ticketId;
-      const matchedTicket = offlineCatalog?.tickets?.find((t) => t.id === ticketId || t.code === parsedPayload.ticketCode);
-      const locallyUsed = JSON.parse(localStorage.getItem("vietticket_offline_used") || "[]");
-      const signatureValid = offlineCatalog && await verifySignature(signedQrPayload, signature, offlineCatalog.publicKey).catch(() => false);
+      const matchedTicket = offlineCatalog?.tickets?.find((t) => t.id === ticketId && t.code === parsedPayload.ticketCode);
+      const signatureValid = offlineCatalog && serverPublicKey && await verifyServerSignature(signedQrPayload, signature, serverPublicKey).catch(() => false);
       const currentSlot = Math.floor(Date.now() / 1000 / 15);
       const slotValid = Math.abs(currentSlot - Number(parsedPayload.slot)) <= 1;
+      const gateScopeValid = parsedPayload.scope?.eventId === offlineCatalog?.eventId && (parsedPayload.scope?.gates?.includes("*") || parsedPayload.scope?.gates?.includes(gateId));
 
-      if (!matchedTicket || !signatureValid || !slotValid || parsedPayload.eventId !== offlineCatalog.eventId || offlineCatalog.gateId !== gateId || new Date(offlineCatalog.expiresAt) < new Date() || locallyUsed.includes(ticketId)) {
+      if (!matchedTicket || !signatureValid || !slotValid || !gateScopeValid || parsedPayload.eventId !== offlineCatalog?.eventId || offlineCatalog?.gateId !== gateId || offlineCatalog?.deviceId !== deviceId || new Date(offlineCatalog?.expiresAt) < new Date() || offlineUsed.includes(ticketId)) {
         const resultObj = {
           success: false,
-          reason: locallyUsed.includes(ticketId) ? "Offline Mode: Vé đã được quét trên thiết bị này" : "Offline Mode: Vé, chữ ký, event/gate hoặc catalog không hợp lệ",
+          reason: offlineUsed.includes(ticketId) ? "Offline Mode: Vé đã được quét trên thiết bị này" : "Offline Mode: Vé, chữ ký, event/gate/device hoặc catalog không hợp lệ",
         };
         setScanResult(resultObj);
         playSound(false);
@@ -208,20 +218,12 @@ export default function ScanCheckinPage() {
         setScanResult(resultObj);
         playSound(true);
 
-        const newQueue = [
-          ...offlineQueue,
-          {
-            scanId: crypto.randomUUID(),
-            ticketId: matchedTicket.id,
-            eventId: offlineCatalog.eventId,
-            gateId,
-            scannedAt: new Date().toISOString(),
-            qrPayload: parsedPayload,
-          },
-        ];
-        setOfflineQueue(newQueue);
-        localStorage.setItem("vietticket_offline_queue", JSON.stringify(newQueue));
-        localStorage.setItem("vietticket_offline_used", JSON.stringify([...locallyUsed, ticketId]));
+        const scan = await createSignedOfflineScan({
+          ticketId: matchedTicket.id, eventId: offlineCatalog.eventId, gateId,
+          scannedAt: resultObj.scannedAt, qrPayload: parsedPayload, catalogRevision: offlineCatalog.revision,
+        });
+        setOfflineQueue((current) => [...current, scan]);
+        setOfflineUsed((current) => [...current, ticketId]);
       }
 
       setQrInput("");
@@ -235,6 +237,8 @@ export default function ScanCheckinPage() {
       const res = await api.post("/checkins/verify", {
         qrPayload: rawQrString,
         gateId,
+        deviceId,
+        scanId: crypto.randomUUID(),
       });
       const resultObj = { success: res.data.result === "SUCCESS", ...res.data };
       setScanResult(resultObj);
@@ -335,6 +339,7 @@ export default function ScanCheckinPage() {
         <div className="flex flex-wrap items-center gap-3">
           <button
             onClick={handleDownloadCatalog}
+            disabled={!eventId || !gateId || !deviceId}
             className="px-3 py-1.5 rounded-xl border border-slate-800 bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-slate-300 flex items-center gap-1.5 transition-colors"
             title="Tải trước danh mục vé hợp lệ vào bộ nhớ trình duyệt"
           >
@@ -371,6 +376,17 @@ export default function ScanCheckinPage() {
         <div className="p-3 rounded-2xl bg-indigo-500/10 border border-indigo-500/30 text-indigo-300 text-xs flex items-center gap-2">
           <Database className="w-4 h-4 text-indigo-400 shrink-0" />
           <span>{syncMessage}</span>
+        </div>
+      )}
+
+      {deviceIdentity && assignments.length === 0 && (
+        <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs space-y-2">
+          <div className="font-bold">Thiết bị chưa được provision vào event/gate</div>
+          <div>Device ID: <code className="select-all text-white">{deviceIdentity.deviceId}</code></div>
+          <details>
+            <summary className="cursor-pointer">Public key Ed25519 để quản trị viên đăng ký</summary>
+            <pre className="mt-2 whitespace-pre-wrap break-all text-[10px] text-slate-300">{deviceIdentity.publicKeyPem}</pre>
+          </details>
         </div>
       )}
 
@@ -472,14 +488,19 @@ export default function ScanCheckinPage() {
             <div className="space-y-1">
               <label className="font-semibold text-slate-300">Vị trí Cổng (Gate Scanner ID):</label>
               <select
-                value={gateId}
-                onChange={(e) => setGateId(e.target.value)}
+                value={eventId && gateId ? `${eventId}:${gateId}` : ""}
+                onChange={(e) => {
+                  const assignment = assignments.find((item) => `${item.eventId}:${item.gateId}` === e.target.value);
+                  if (assignment) { setEventId(assignment.eventId); setGateId(assignment.gateId); }
+                }}
                 className="w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-white font-semibold outline-none focus:border-indigo-500"
               >
-                <option value="GATE-A-VIP">Cổng A - Khán đài VIP Sân Mỹ Đình</option>
-                <option value="GATE-B-STD">Cổng B - Khán đài B Phổ thông</option>
-                <option value="GATE-C-STD">Cổng C - Khán đài C Phổ thông</option>
-                <option value="GATE-D-STD">Cổng D - Khán đài D</option>
+                {assignments.length === 0 && <option value="">Chưa có phân công</option>}
+                {assignments.map((assignment) => (
+                  <option key={`${assignment.eventId}:${assignment.gateId}`} value={`${assignment.eventId}:${assignment.gateId}`}>
+                    {assignment.eventName} — {assignment.gateId}
+                  </option>
+                ))}
               </select>
             </div>
 

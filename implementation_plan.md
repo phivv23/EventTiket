@@ -191,6 +191,18 @@ hoặc nhận tiền thật.
 
 ### M4 — Check-in online/offline an toàn (Tuần 5–8)
 
+**Trạng thái 25/08/2026:** engineering implementation và automated acceptance đã
+hoàn tất: Ed25519 QR/catalog/device receipt, exact assignment, revoke, audit mọi
+attempt, MySQL two-gate concurrency, conflict queue, encrypted IndexedDB và metrics.
+Physical-device rehearsal vẫn `NOT RUN`; vì vậy có thể chuẩn bị M5 nhưng chưa bật
+R0 check-in thực tế. Runbook: `docs/M4_CHECKIN_RUNBOOK.md`.
+
+**Quyết định triển khai M4 (2026-08-25):** Ed25519 được dùng thống nhất cho QR,
+catalog và receipt thiết bị. Pilot từ chối mọi offline receipt không có chữ ký,
+catalog envelope đầy đủ hoặc device sequence tăng đơn điệu. Server lưu public key,
+catalog digest và mọi scan attempt; frontend giữ private key cùng encrypted local
+queue/used-set trong IndexedDB. Chi tiết tại `docs/M4_CHECKIN_SECURITY_SPEC.md`.
+
 **Online**
 
 - QR Ed25519 chứa ticket, event, slot, nonce, key version và scope.

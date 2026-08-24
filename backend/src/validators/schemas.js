@@ -128,19 +128,45 @@ const completeRefundSchema = z.object({
 const verifyQRSchema = z.object({
   qrPayload: z.union([z.string(), z.object({}).passthrough()]),
   gateId: z.string().min(1, "gateId không được trống"),
+  deviceId: z.string().min(3).max(100),
+  scanId: z.string().uuid(),
 });
 
 const syncOfflineSchema = z.object({
   deviceId: z.string().min(1),
-  catalogRevision: z.string().min(1),
+  catalog: z.object({
+    eventId: z.string().min(1),
+    gateId: z.string().min(1),
+    deviceId: z.string().min(1),
+    revision: z.string().length(64),
+    issuedAt: z.string().datetime(),
+    expiresAt: z.string().datetime(),
+    keyVersion: z.string().min(1),
+    signature: z.string().min(20),
+    tickets: z.array(z.object({ id: z.string(), code: z.string(), hash: z.string() })),
+  }).passthrough(),
   scans: z.array(z.object({
-    scanId: z.string().min(1),
+    scanId: z.string().uuid(),
     ticketId: z.string().min(1),
     eventId: z.string().min(1),
     gateId: z.string().min(1),
-    scannedAt: z.string().min(1),
+    deviceId: z.string().min(1),
+    scannedAt: z.string().datetime(),
+    catalogRevision: z.string().length(64),
+    sequence: z.number().int().positive(),
+    qrHash: z.string().length(64).regex(/^[0-9a-f]+$/i),
+    deviceSignature: z.string().min(20),
     qrPayload: z.union([z.string(), z.object({}).passthrough()]),
   })).min(1, "Phải có ít nhất 1 bản ghi scan"),
+});
+
+const provisionScannerSchema = z.object({
+  deviceId: z.string().min(3).max(100),
+  name: z.string().min(2).max(150),
+  publicKey: z.string().min(40).max(2000),
+  staffId: z.string().min(1).max(36),
+  eventId: z.string().min(1).max(36),
+  gateId: z.string().min(1).max(100),
 });
 
 // === Waiting Room ===
@@ -169,5 +195,6 @@ module.exports = {
   completeRefundSchema,
   verifyQRSchema,
   syncOfflineSchema,
+  provisionScannerSchema,
   dischargeBatchSchema,
 };
