@@ -169,3 +169,19 @@ test("an event key cannot be reused with different calldata", async () => {
   }), (error) => error.code === "CHAIN_EVENT_KEY_CONFLICT");
   assert.equal(calls.some((call) => call[0] === "submitted"), false);
 });
+
+test("delivery estimates gas before fee overrides and submits an explicit bounded gas limit", async () => {
+  const { service } = deliveryFixture();
+  service.provider.getBlock = async () => ({ gasLimit: 32000000n });
+  const confirmedReceipt = receipt();
+  const result = await service.executeOperation({
+    ...baseInput,
+    async estimateGas() { return 321160n; },
+    async submit({ gasLimit }) {
+      assert.equal(gasLimit, 385392n);
+      return { hash: confirmedReceipt.hash, async wait() { return confirmedReceipt; } };
+    },
+    async parseReceipt() { return { tokenId: 101 }; },
+  });
+  assert.equal(result.tokenId, 101);
+});

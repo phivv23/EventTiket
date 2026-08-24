@@ -9,19 +9,29 @@ hoặc ghi đè manifest đã phát hành.
 
 ## Deploy Fuji
 
-1. Nạp test AVAX cho deployer và relayer riêng biệt.
-2. Đặt `RELAYER_PRIVATE_KEY` cho deployer chỉ trong phiên deploy và
+1. Chạy `npm run wallet:fuji` để tạo wallet riêng trong `.secrets/` (git-ignored),
+   sau đó nạp test AVAX từ faucet. Script từ chối ghi đè file credential.
+2. Chạy `npm run readiness:fuji`; script từ chối public Hardhat key, sai chain ID
+   và số dư dưới ngưỡng.
+3. Đặt `RELAYER_PRIVATE_KEY` cho deployer chỉ trong phiên deploy và
    `RELAYER_SIGNER_ADDRESS` cho worker.
-3. Chạy `npm run compile`, `npm test`, rồi `npm run deploy:fuji` trong
+4. Chạy `npm run compile`, `npm test`, rồi
+   `$env:ENV_FILE='..\\.secrets\\fuji-relayer.env'; npm run deploy:fuji` trong
    `contracts/`.
-4. Lưu ba address, `EXPECTED_RELEASE_ID` và file manifest được in ra. Đối chiếu
+5. Lưu ba address, `EXPECTED_RELEASE_ID` và file manifest được in ra. Đối chiếu
    deploy transaction/block trên Snowtrace và giữ file manifest read-only.
-5. Inject manifest vào `/run/vietticket/deployment-manifest.json`. Chỉ worker nhận
+6. Chạy lại `readiness:fuji` với `MANIFEST_PATH` để đối chiếu digest, live bytecode
+   và role holder trên Fuji.
+7. Inject manifest vào `/run/vietticket/deployment-manifest.json`. Chỉ worker nhận
    signing credential. API, poller, reconciliation và database không nhận khóa.
 
 Worker sẽ từ chối broadcast khi chain ID, address, runtime code hash, release ID
 hoặc số dư relayer không khớp. Receipt chỉ được xác nhận khi đúng contract, thành
 công, nằm trong block và đủ confirmation.
+
+Release Fuji M3 hiện tại và bằng chứng canary nằm tại
+[`docs/evidence/M3_FUJI_RELEASE_32c2a5ae.md`](evidence/M3_FUJI_RELEASE_32c2a5ae.md).
+Không tái sử dụng address/manifest này cho mainnet.
 
 ## Acceptance rehearsal
 

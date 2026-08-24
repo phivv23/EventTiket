@@ -67,6 +67,16 @@ function calculateReplacementFees({
   return { maxFeePerGas, maxPriorityFeePerGas };
 }
 
+function calculateBufferedGasLimit({ estimatedGas, blockGasLimit, bufferBps = 12000n, blockCapBps = 9500n }) {
+  const estimate = BigInt(estimatedGas);
+  const blockLimit = BigInt(blockGasLimit);
+  if (estimate <= 0n || blockLimit <= 0n) throw createHttpError(503, "Blockchain gas estimate is invalid", "GAS_ESTIMATE_INVALID");
+  const buffered = (estimate * BigInt(bufferBps) + 9999n) / 10000n;
+  const maximum = (blockLimit * BigInt(blockCapBps)) / 10000n;
+  if (buffered > maximum) throw createHttpError(503, "Estimated transaction gas exceeds the block safety cap", "GAS_LIMIT_EXCEEDED");
+  return buffered;
+}
+
 function assertOperationIdentity(operation, input) {
   const comparisons = [
     [operation.event_key, input.eventKey],
@@ -80,4 +90,4 @@ function assertOperationIdentity(operation, input) {
   }
 }
 
-module.exports = { buildOperationKey, assertConfirmedReceipt, calculateReplacementFees, sameAddress, assertOperationIdentity };
+module.exports = { buildOperationKey, assertConfirmedReceipt, calculateReplacementFees, calculateBufferedGasLimit, sameAddress, assertOperationIdentity };

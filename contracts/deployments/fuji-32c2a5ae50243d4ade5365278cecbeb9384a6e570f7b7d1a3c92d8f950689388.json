@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "network": "fuji",
+  "chainId": 43113,
+  "createdAt": "2026-08-24T19:57:50.907Z",
+  "deployer": "0xda557d10106eb2CD5B8F8CE81af46C2cb97a44ab",
+  "roles": {
+    "TicketMarketplace": {
+      "OPERATOR_ROLE": [
+        "0xda557d10106eb2CD5B8F8CE81af46C2cb97a44ab"
+      ]
+    },
+    "TicketRegistry": {
+      "GATE_STAFF_ROLE": [
+        "0xda557d10106eb2CD5B8F8CE81af46C2cb97a44ab"
+      ],
+      "REGISTRAR_ROLE": [
+        "0xda557d10106eb2CD5B8F8CE81af46C2cb97a44ab"
+      ]
+    },
+    "TicketRight": {
+      "MINTER_ROLE": [
+        "0xda557d10106eb2CD5B8F8CE81af46C2cb97a44ab"
+      ],
+      "OPERATOR_ROLE": [
+        "0xda557d10106eb2CD5B8F8CE81af46C2cb97a44ab",
+        "0xA8f084d40bC35A2d32C5b0bd0C6D3EeD644d5064"
+      ]
+    },
+    "defaultAdmin": "0xda557d10106eb2CD5B8F8CE81af46C2cb97a44ab"
+  },
+  "contracts": {
+    "TicketRight": {
+      "address": "0x8865f39B87E41D50874c233faA5BbE42F3Eb5264",
+      "deploymentBlock": 57947715,
+      "deploymentTxHash": "0x8201c8955b172bd472e692d869c77df9169cac06eb4a85bff03a25c26785ec06",
+      "runtimeCodeHash": "0x52cbbc40c18dcb2f06d6b5ae09088d4b67c65a03949127cb5ff9503d72e160cb",
+      "abiHash": "0xd9c5968bf8343eee09e4bbad1f4b35b6effc535fd816391516a9d5912000a297"
+    },
+    "TicketMarketplace": {
+      "address": "0xA8f084d40bC35A2d32C5b0bd0C6D3EeD644d5064",
+      "deploymentBlock": 57947718,
+      "deploymentTxHash": "0xed1aabd36e8e3bf4af0b8d8c4442d5d8db3802421b8881236f19aa6ef4d08726",
+      "runtimeCodeHash": "0x967d685521f546c7b4c93e0819e327760109fcae09fdc3ff53acddabf5201083",
+      "abiHash": "0x4f13f271d63e1912b84e4731d890bf25f14c565c02e1f735eddb955ba038e877"
+    },
+    "TicketRegistry": {
+      "address": "0xCB064297e5AAaeD1d141d49c1cdf4c6D3C6B23C2",
+      "deploymentBlock": 57947723,
+      "deploymentTxHash": "0x7b424c58472c42f1c9bd7fa0655131b452c9671d488e2af5291f12fad6d30c72",
+      "runtimeCodeHash": "0x08c5b77362ea143c19967ee94143f79b98481ff4d899320e3da090300bc5b3c4",
+      "abiHash": "0x4388b0712c02a877f4cae385c6dd2250f8cbfcadb5ee2849b1eb5b0c8e7d7c97"
+    }
+  },
+  "releaseId": "32c2a5ae50243d4ade5365278cecbeb9384a6e570f7b7d1a3c92d8f950689388"
+}

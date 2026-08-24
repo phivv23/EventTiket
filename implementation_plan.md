@@ -145,9 +145,11 @@ release CI bên ngoài vẫn phải pass trước R0.
 ### M3 — Blockchain delivery và custody (Tuần 4–7)
 
 **Trạng thái 25/08/2026:** phần code, migration/concurrency test, local-chain flow,
-replacement/RPC/reorg simulation và Docker build đã hoàn tất. Fuji E2E có explorer
-evidence, managed signer/KMS rehearsal và external audit là gate môi trường bên
-ngoài còn `NOT RUN`; vì vậy chưa được bật mainnet hoặc nhận tiền thật.
+replacement/RPC/reorg simulation, Docker build và Fuji backend canary đã hoàn tất.
+Release `32c2a5ae...689388` đã được đối chiếu live bytecode/roles; mint → convert →
+register → mark-used và exact-key replay đều pass. Managed signer/KMS rehearsal và
+external audit vẫn `NOT RUN`; vì vậy được bắt đầu M4 nhưng chưa được bật mainnet
+hoặc nhận tiền thật.
 
 - Chọn production chain bằng ADR dựa trên RPC, finality, chi phí và explorer.
 - Deploy tạo release manifest bất biến: chain ID, address, ABI checksum, deploy tx và roles.

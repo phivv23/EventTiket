@@ -5,6 +5,7 @@ const {
   buildOperationKey,
   assertConfirmedReceipt,
   calculateReplacementFees,
+  calculateBufferedGasLimit,
 } = require("../src/domain/chainDelivery");
 
 test("operation key is deterministic and scoped to the outbox event", () => {
@@ -51,4 +52,12 @@ test("replacement fee bump is monotonic and never exceeds configured caps", () =
     maxFeeCap: 200n,
     priorityFeeCap: 50n,
   }), /cap/i);
+});
+
+test("gas estimation is buffered in gas units and capped below the live block limit", () => {
+  assert.equal(calculateBufferedGasLimit({ estimatedGas: 321160n, blockGasLimit: 32000000n }), 385392n);
+  assert.throws(
+    () => calculateBufferedGasLimit({ estimatedGas: 30000000n, blockGasLimit: 32000000n }),
+    (error) => error.code === "GAS_LIMIT_EXCEEDED"
+  );
 });

@@ -1,5 +1,6 @@
 # Dependencies
 node_modules/
+.secrets/
 */node_modules/
 .pnp
 .pnp.js
@@ -58,4 +59,3 @@ Thumbs.db
 .vscode/
 .idea/
 .agents/
-

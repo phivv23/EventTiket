@@ -20,6 +20,10 @@ function calldataHash(values) {
   return ethers.keccak256(ethers.toUtf8Bytes(JSON.stringify(values, (_, value) => typeof value === "bigint" ? value.toString() : value)));
 }
 
+function txOverrides(nonce, fees, gasLimit) {
+  return { nonce, ...fees, ...(gasLimit ? { gasLimit } : {}) };
+}
+
 function parsedEvent(contract, receipt, name) {
   for (const log of receipt.logs || []) {
     try {
@@ -75,14 +79,14 @@ class BlockchainRelayer {
     return this.initialized;
   }
 
-  async executeOperation({ contractName, eventKey, outboxEventId, actionType, entityType, entityId, args, submit, recover, parseReceipt }) {
+  async executeOperation({ contractName, eventKey, outboxEventId, actionType, entityType, entityId, args, estimateGas, submit, recover, parseReceipt }) {
     if (!eventKey) throw new Error("eventKey is required for durable blockchain delivery");
     const { delivery } = await this.initialize();
     return delivery.executeOperation({
       eventKey, outboxEventId, actionType, entityType, entityId,
       operationKey: buildOperationKey(eventKey),
       calldataHash: calldataHash(args),
-      contractName, submit, recover, parseReceipt,
+      contractName, estimateGas, submit, recover, parseReceipt,
     });
   }
 
@@ -97,7 +101,8 @@ class BlockchainRelayer {
     return this.executeOperation({
       contractName: "TicketRight", ...context, actionType: "MINT_RTB", entityType: "RTB",
       args: [operationKey, toAddress, eventBytes, categoryBytes, price, expiration, uri],
-      submit: ({ nonce, fees }) => contract.mintRTBWithOperationKey(operationKey, toAddress, eventBytes, categoryBytes, price, expiration, uri, { nonce, ...fees }),
+      estimateGas: () => contract.mintRTBWithOperationKey.estimateGas(operationKey, toAddress, eventBytes, categoryBytes, price, expiration, uri),
+      submit: ({ nonce, fees, gasLimit }) => contract.mintRTBWithOperationKey(operationKey, toAddress, eventBytes, categoryBytes, price, expiration, uri, txOverrides(nonce, fees, gasLimit)),
       recover: async () => {
         const tokenId = await contract.tokenByOperationKey(operationKey);
         if (tokenId === 0n) return null;
@@ -113,7 +118,8 @@ class BlockchainRelayer {
     return this.executeOperation({
       contractName: "TicketRight", ...context, actionType: "CONVERT_RTB_TO_RTT", entityType: "RTT",
       args: [rtbTokenId, uri],
-      submit: ({ nonce, fees }) => contract.convertRTBToRTT(rtbTokenId, uri, { nonce, ...fees }),
+      estimateGas: () => contract.convertRTBToRTT.estimateGas(rtbTokenId, uri),
+      submit: ({ nonce, fees, gasLimit }) => contract.convertRTBToRTT(rtbTokenId, uri, txOverrides(nonce, fees, gasLimit)),
       recover: async () => {
         const rttTokenId = await contract.rtbToRttMapping(rtbTokenId);
         if (rttTokenId === 0n) return null;
@@ -128,7 +134,8 @@ class BlockchainRelayer {
     return this.executeOperation({
       contractName: "TicketRight", ...context, actionType: "P2P_TRANSFER", entityType: "RTT",
       args: [fromAddress, toAddress, tokenId],
-      submit: ({ nonce, fees }) => contract.transferFrom(fromAddress, toAddress, tokenId, { nonce, ...fees }),
+      estimateGas: () => contract.transferFrom.estimateGas(fromAddress, toAddress, tokenId),
+      submit: ({ nonce, fees, gasLimit }) => contract.transferFrom(fromAddress, toAddress, tokenId, txOverrides(nonce, fees, gasLimit)),
       recover: async () => {
         if ((await contract.ownerOf(tokenId)).toLowerCase() !== toAddress.toLowerCase()) return null;
         return recoveredFromEvent(contract, contract.filters.Transfer(fromAddress, toAddress, tokenId), manifest.contracts.TicketRight.deploymentBlock, () => ({}));
@@ -143,7 +150,8 @@ class BlockchainRelayer {
     return this.executeOperation({
       contractName: "TicketMarketplace", ...context, actionType: "RESALE_OPERATOR_ESCROW", entityType: "LISTING",
       args: [listingId, buyerAddress, fee],
-      submit: ({ nonce, fees }) => contract.executeOperatorSale(listingId, buyerAddress, fee, { nonce, ...fees }),
+      estimateGas: () => contract.executeOperatorSale.estimateGas(listingId, buyerAddress, fee),
+      submit: ({ nonce, fees, gasLimit }) => contract.executeOperatorSale(listingId, buyerAddress, fee, txOverrides(nonce, fees, gasLimit)),
       recover: async () => {
         const listing = await contract.listings(listingId);
         if (listing.isActive) return null;
@@ -163,7 +171,8 @@ class BlockchainRelayer {
     return this.executeOperation({
       contractName: "TicketRegistry", ...context, actionType: "REGISTER_TICKET", entityType: "TICKET",
       args: [hash, eventBytes, rttTokenId],
-      submit: ({ nonce, fees }) => contract.registerTicket(hash, eventBytes, rttTokenId || 0, { nonce, ...fees }),
+      estimateGas: () => contract.registerTicket.estimateGas(hash, eventBytes, rttTokenId || 0),
+      submit: ({ nonce, fees, gasLimit }) => contract.registerTicket(hash, eventBytes, rttTokenId || 0, txOverrides(nonce, fees, gasLimit)),
       recover: async () => Number(await contract.getTicketStatus(hash)) === 1
         ? recoveredFromEvent(contract, contract.filters.TicketRegistered(hash, eventBytes), manifest.contracts.TicketRegistry.deploymentBlock, (event) => {
           if (BigInt(event.args.rttTokenId) !== BigInt(rttTokenId || 0)) throw Object.assign(new Error("Recovered ticket assignment mismatch"), { code: "CHAIN_RECOVERY_MISMATCH" });
@@ -179,7 +188,8 @@ class BlockchainRelayer {
     return this.executeOperation({
       contractName: "TicketRegistry", ...context, actionType: "MARK_USED", entityType: "TICKET",
       args: [hash],
-      submit: ({ nonce, fees }) => contract.markTicketUsed(hash, { nonce, ...fees }),
+      estimateGas: () => contract.markTicketUsed.estimateGas(hash),
+      submit: ({ nonce, fees, gasLimit }) => contract.markTicketUsed(hash, txOverrides(nonce, fees, gasLimit)),
       recover: async () => Number(await contract.getTicketStatus(hash)) === 2
         ? recoveredFromEvent(contract, contract.filters.TicketCheckedIn(hash), manifest.contracts.TicketRegistry.deploymentBlock, () => ({})) : null,
       parseReceipt: async (receipt) => { parsedEvent(contract, receipt, "TicketCheckedIn"); return {}; },

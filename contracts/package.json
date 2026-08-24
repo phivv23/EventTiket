@@ -9,6 +9,8 @@
     "deploy:local": "hardhat run scripts/deploy_testnet.js --network localhost",
     "deploy:fuji": "hardhat run scripts/deploy_testnet.js --network fuji",
     "deploy:amoy": "hardhat run scripts/deploy_testnet.js --network amoy",
+    "wallet:fuji": "node scripts/prepare_fuji_wallet.js",
+    "readiness:fuji": "node scripts/verify_fuji_readiness.js",
     "inspect": "hardhat run scripts/inspect_onchain.js --network localhost"
   },
   "devDependencies": {

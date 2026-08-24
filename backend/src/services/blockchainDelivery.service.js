@@ -1,5 +1,5 @@
 const { createHttpError } = require("../utils/httpError");
-const { assertConfirmedReceipt, calculateReplacementFees, assertOperationIdentity } = require("../domain/chainDelivery");
+const { assertConfirmedReceipt, calculateReplacementFees, calculateBufferedGasLimit, assertOperationIdentity } = require("../domain/chainDelivery");
 const { ChainTransactionRepository } = require("./chainTransactionRepository");
 
 class BlockchainDeliveryService {
@@ -102,6 +102,12 @@ class BlockchainDeliveryService {
         }
       }
 
+      let gasLimit;
+      if (typeof input.estimateGas === "function") {
+        const estimatedGas = await input.estimateGas({ operationKey: input.operationKey });
+        const latestBlock = await this.provider.getBlock("latest");
+        gasLimit = calculateBufferedGasLimit({ estimatedGas, blockGasLimit: latestBlock.gasLimit });
+      }
       const feeData = await this.provider.getFeeData();
       let fees = {
         maxFeePerGas: BigInt(feeData.maxFeePerGas || 0),
@@ -126,6 +132,7 @@ class BlockchainDeliveryService {
         fees,
         replacement: replacing,
         operationKey: input.operationKey,
+        gasLimit,
       });
       if (replacing) {
         await this.repository.markReplaced(operation.id, {

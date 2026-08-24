@@ -12,3 +12,9 @@ id = "generic-api-key"
   regexTarget = "line"
   regexes = ['''=replace-with-[a-z0-9-]+$''']
   paths = ['''(^|/)\.env\.example$''']
+
+  [[rules.allowlists]]
+  description = "Initial commit used the documented public Hardhat account-zero key"
+  condition = "AND"
+  commits = ['''6c4d436099a1b15e86be2f86f170c68e085537b0''']
+  paths = ['''(^|/)\.env\.example$''']
