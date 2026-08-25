@@ -181,6 +181,12 @@ bị gate, managed failover/PITR, alert delivery, target load 2x R1, independent
 pentest và React Router advisory disposition vẫn `NOT_RUN/OPEN`; do đó app chưa
 được phép nhận tiền thật, dùng mainnet hoặc vận hành event không có giám sát.
 
+M8 repository engineering bổ sung stage R0/R1/R2 fail-closed, allowlist event,
+feature opt-in độc lập, công tắc `LAUNCH_MUTATIONS_ENABLED`, bộ đánh giá
+stop-the-line và manifest 15 launch gates đọc được bằng máy. Trạng thái thương mại
+hiện vẫn là `NO_GO`: 11 gate PayOS/Fuji/thiết bị/incident/PITR/alert/capacity/
+review/legal/Go-No-Go phải được chạy và ký trên hạ tầng, tài khoản và thiết bị thật.
+
 Xem [Pilot runbook](docs/PILOT_RUNBOOK.md) và
 [quy trình backup/restore](docs/BACKUP_RESTORE.md) trước khi triển khai. Chi tiết
 nâng cấp cuối nằm tại [M7 runbook](docs/M7_RELEASE_RUNBOOK.md),
@@ -201,3 +207,7 @@ Hạ tầng production nằm tại [M6 runbook](docs/M6_PRODUCTION_RUNBOOK.md),
 [external gate register](docs/M6_EXTERNAL_GATES.md). Kết quả restore, rollback,
 smoke và regression được ghi tại
 [M6 engineering evidence](docs/evidence/M6_ENGINEERING_EVIDENCE.md).
+Quy trình M8 nằm tại [M8 rehearsal runbook](docs/M8_REHEARSAL_RUNBOOK.md),
+[M8 specification](docs/M8_REHEARSAL_SOFT_LAUNCH_SPEC.md) và
+[M8 external gates](docs/M8_EXTERNAL_GATES.md); kết quả kiểm chứng repo nằm tại
+[M8 engineering evidence](docs/evidence/M8_ENGINEERING_EVIDENCE.md).

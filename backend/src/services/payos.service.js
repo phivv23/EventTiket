@@ -8,6 +8,7 @@ const paymentService = require("./payment.service");
 const resaleSettlementService = require("./resale-settlement.service");
 const { normalizePayOSWebhookData } = require("./payosWebhookValidation");
 const { createHttpError } = require("../utils/httpError");
+const launchPolicy = require("../release/launchPolicy");
 
 class PayOSService {
   constructor(options = {}) {
@@ -26,6 +27,7 @@ class PayOSService {
     );
     if (!orders.length) throw createHttpError(404, "Resale order not found or unauthorized", "RESALE_ORDER_NOT_FOUND");
     const order = orders[0];
+    launchPolicy.assertResale(order.event_id);
     if (order.status !== "PAYMENT_PENDING") throw createHttpError(409, "Resale order is not payable", "RESALE_NOT_PAYABLE");
     if (Number(order.payment_window_open) !== 1) throw createHttpError(409, "Resale payment window has expired", "RESALE_PAYMENT_EXPIRED");
 

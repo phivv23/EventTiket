@@ -46,13 +46,20 @@ The external secret controller must materialize five names without committing
 their values:
 
 - `vietticket-api-runtime`: API DB user, Redis, JWT, PII/credential/QR keys,
-  PayOS, SMTP, observability and public runtime configuration.
+  PayOS, SMTP, observability, public runtime configuration and the M8 launch
+  controls (`LAUNCH_STAGE`, `PILOT_EVENT_IDS`, `PAYOS_ENVIRONMENT`, feature
+  opt-ins and `LAUNCH_MUTATIONS_ENABLED`).
 - `vietticket-outbox-runtime`: restricted DB/Redis user and non-secret chain
   routing only.
 - `vietticket-worker-runtime`: restricted DB/Redis plus managed signer RPC and
   chain release configuration. This is the only signer-capable identity.
 - `vietticket-reconcile-runtime`: read/reconciliation DB and Redis permissions.
 - `vietticket-migration-runtime`: time-bound DDL identity; revoke after the job.
+
+Project the same non-secret M8 launch controls into outbox, worker and reconcile
+runtime secrets so every secure process validates one launch boundary. Start with
+`LAUNCH_MUTATIONS_ENABLED=false`; see `docs/M8_REHEARSAL_RUNBOOK.md` before opening
+a bounded rehearsal window.
 
 Rotate access/refresh, PayOS, SMTP and observability credentials one family at a
 time. Keep the previous version during the overlap window, deploy the candidate,

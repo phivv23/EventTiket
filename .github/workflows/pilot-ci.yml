@@ -36,6 +36,13 @@ jobs:
         run: find backend/src backend/scripts database/scripts deploy -name '*.js' -print0 | xargs -0 -n1 node --check
       - name: Verify M7 release-gate inventory
         run: node backend/scripts/verify-m7-gates.js
+      - name: Verify M8 launch-gate inventory
+        run: node backend/scripts/verify-m8-gates.js
+      - name: M8 launch-control regressions
+        env:
+          LAUNCH_STAGE: R0
+          PILOT_EVENT_IDS: ci-event-r0
+        run: node --test backend/test/m8-launch-policy.test.js backend/test/m8-stop-the-line.test.js
       - name: Backend tests
         run: npm --prefix backend test
       - name: Frontend build

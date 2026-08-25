@@ -3,6 +3,7 @@ const crypto = require("node:crypto");
 const pool = require("../config/database");
 const { buildResaleSnapshot } = require("../domain/resale");
 const { createHttpError } = require("../utils/httpError");
+const launchPolicy = require("../release/launchPolicy");
 
 function resaleOrderCode(id) {
   const digest = crypto.createHash("sha256").update(id).digest();
@@ -57,6 +58,7 @@ class MarketplaceService {
       } else {
         throw new Error("Only RTT resale currently supported");
       }
+      launchPolicy.assertResale(eventId);
 
       // Check event resale policy & Price Cap
       const [policies] = await connection.query(
@@ -220,6 +222,7 @@ class MarketplaceService {
       );
       if (listings.length === 0) throw new Error("Listing not found");
       const listing = listings[0];
+      launchPolicy.assertResale(listing.event_id);
 
       if (listing.status !== "ACTIVE" || (listing.expires_at && new Date(listing.expires_at).getTime() <= Date.now())) {
         throw new Error("Listing is no longer active");
@@ -301,6 +304,7 @@ class MarketplaceService {
       const [listings] = await connection.query("SELECT * FROM listings WHERE id = ? FOR UPDATE", [listingId]);
       if (listings.length === 0) throw new Error("Listing not found");
       const listing = listings[0];
+      launchPolicy.assertResale(listing.event_id);
 
       if (listing.seller_user_id !== sellerUserId) {
         throw new Error("Unauthorized: You do not own this listing");

@@ -38,6 +38,12 @@ const REQUIRED_SECURE_KEYS = [
   "WORKER_CONCURRENCY",
   "RECONCILIATION_INTERVAL_MS",
   "PLATFORM_FEE_PERCENT",
+  "LAUNCH_STAGE",
+  "PILOT_EVENT_IDS",
+  "PAYOS_ENVIRONMENT",
+  "ENABLE_RESALE",
+  "ENABLE_OFFLINE_CHECKIN",
+  "LAUNCH_MUTATIONS_ENABLED",
 ];
 
 const REQUIRED_WORKER_KEYS = [
@@ -87,6 +93,38 @@ function validateRuntimeConfig(env = process.env) {
   if (secureMode && (!Number.isFinite(platformFeePercent) || platformFeePercent < 0 || platformFeePercent > 100)) {
     throw new Error("Invalid required pilot configuration: PLATFORM_FEE_PERCENT must be between 0 and 100");
   }
+  const launchStage = env.LAUNCH_STAGE || "R0";
+  const payosEnvironment = env.PAYOS_ENVIRONMENT || (secureMode ? null : "sandbox");
+  const booleanValue = (key, fallback = false) => {
+    const value = env[key];
+    if (value === undefined || value === "") return fallback;
+    if (!new Set(["true", "false"]).has(String(value).toLowerCase())) {
+      throw new Error(`Invalid required pilot configuration: ${key} must be true or false`);
+    }
+    return String(value).toLowerCase() === "true";
+  };
+  const enableResale = booleanValue("ENABLE_RESALE", false);
+  const enableOfflineCheckin = booleanValue("ENABLE_OFFLINE_CHECKIN", false);
+  const launchMutationsEnabled = booleanValue("LAUNCH_MUTATIONS_ENABLED", !secureMode);
+  const pilotEventIds = [...new Set(String(env.PILOT_EVENT_IDS || "").split(",").map((value) => value.trim()).filter(Boolean))];
+  if (secureMode && !new Set(["R0", "R1", "R2"]).has(launchStage)) {
+    throw new Error("Invalid required pilot configuration: LAUNCH_STAGE must be R0, R1 or R2");
+  }
+  if (secureMode && pilotEventIds.length === 0) {
+    throw new Error("Invalid required pilot configuration: PILOT_EVENT_IDS must contain at least one event");
+  }
+  if (secureMode && !new Set(["sandbox", "live"]).has(payosEnvironment)) {
+    throw new Error("Invalid required pilot configuration: PAYOS_ENVIRONMENT must be sandbox or live");
+  }
+  if (secureMode && launchStage === "R0" && payosEnvironment !== "sandbox") {
+    throw new Error("R0 requires the PayOS sandbox environment");
+  }
+  if (secureMode && launchStage !== "R2" && enableResale) {
+    throw new Error(`Resale cannot be enabled during ${launchStage}`);
+  }
+  if (secureMode && launchStage !== "R2" && enableOfflineCheckin) {
+    throw new Error(`Offline check-in cannot be enabled during ${launchStage}`);
+  }
   const signerMode = env.RELAYER_SIGNER_MODE || (secureMode ? null : "local");
   if (secureMode && processRole === "worker" && !new Set(["local", "rpc"]).has(signerMode)) {
     throw new Error("RELAYER_SIGNER_MODE must be local or rpc");
@@ -128,6 +166,12 @@ function validateRuntimeConfig(env = process.env) {
     blockchainConfirmations: Number(env.BLOCKCHAIN_CONFIRMATIONS || (secureMode ? 2 : 1)),
     reconciliationIntervalMs: Number(env.RECONCILIATION_INTERVAL_MS || 86400000),
     platformFeePercent,
+    launchStage,
+    pilotEventIds,
+    payosEnvironment,
+    enableResale,
+    enableOfflineCheckin,
+    launchMutationsEnabled,
     relayerMinBalanceWei: BigInt(env.RELAYER_MIN_BALANCE_WEI || 0),
     blockchainTxTimeoutMs: Number(env.BLOCKCHAIN_TX_TIMEOUT_MS || 120000),
     blockchainReplacementAfterMs: Number(env.BLOCKCHAIN_REPLACEMENT_AFTER_MS || 60000),

@@ -1,0 +1,23 @@
+{
+  "milestone": "M8",
+  "commercialDecision": "NO_GO",
+  "policy": "Repository automation may prove controls, never external rehearsal. Every external row remains a blocker until signed target evidence exists.",
+  "gates": [
+    { "id": "launch-policy", "kind": "automated", "status": "AUTOMATED", "evidence": ["backend/test/m8-launch-policy.test.js", "backend/src/release/launchPolicy.js", "docs/evidence/M8_ENGINEERING_EVIDENCE.md"] },
+    { "id": "stop-the-line", "kind": "automated", "status": "AUTOMATED", "evidence": ["backend/test/m8-stop-the-line.test.js", "backend/src/release/stopTheLine.js", "backend/scripts/evaluate-m8-launch.js", "docs/M8_REHEARSAL_RUNBOOK.md"] },
+    { "id": "m7-regression", "kind": "automated", "status": "AUTOMATED", "evidence": ["quality/m7-gates.json", "docs/evidence/M7_ENGINEERING_EVIDENCE.md"] },
+    { "id": "production-smoke", "kind": "automated", "status": "AUTOMATED", "evidence": [".github/workflows/pilot-ci.yml", "docker-compose.prod.yml"] },
+
+    { "id": "m7-release-ci", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs required GitHub jobs green on the exact release commit." },
+    { "id": "payos-r0", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs a real PayOS sandbox journey and reconciliation." },
+    { "id": "fuji-r0", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs the full application journey on the selected Fuji release." },
+    { "id": "physical-gates", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs exact scanner/gate inventory and operator sign-off." },
+    { "id": "incident-drill", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs Redis/RPC/worker interruption and recovery evidence." },
+    { "id": "managed-pitr-rollback", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs target-provider PITR and image rollback." },
+    { "id": "alert-oncall", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs alert receipt, acknowledgement and escalation." },
+    { "id": "r1-capacity", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs two authenticated 2x-forecast target runs." },
+    { "id": "independent-reviews", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs independent application and contract review." },
+    { "id": "legal-merchant", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs legal, privacy, refund, resale and merchant approval." },
+    { "id": "r0-go-no-go", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs a signed Go/No-Go decision on the exact release." }
+  ]
+}

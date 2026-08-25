@@ -38,6 +38,7 @@ class CheckinService {
     this.signCatalog = options.signCatalog || signOfflineCatalog;
     this.serverPublicKey = options.serverPublicKey || getPublicKeyInfo().publicKey;
     this.now = options.now || (() => new Date());
+    this.launchPolicy = options.launchPolicy || require("../release/launchPolicy");
   }
 
   async getActiveUser(userId, db = this.pool) {
@@ -250,6 +251,7 @@ class CheckinService {
       return outcome;
     }
     try {
+      this.launchPolicy.assertEvent(preflight.eventId, "online_checkin");
       await this.assertGateAccess(staffUserId, preflight.eventId, gateId, deviceId);
     } catch (error) {
       const outcome = this.rejected(error.code || "GATE_ACCESS_DENIED", error.message);
@@ -360,6 +362,7 @@ class CheckinService {
   }
 
   async getEventOfflineCatalog(staffUserId, eventId, gateId, deviceId) {
+    this.launchPolicy.assertOfflineCheckin(eventId);
     await this.assertGateAccess(staffUserId, eventId, gateId, deviceId);
     const [tickets] = await this.pool.query(
       `SELECT id, ticket_code, ticket_hash, status FROM tickets
@@ -547,6 +550,7 @@ class CheckinService {
   async syncOfflineCheckins(staffUserId, { scans = [], deviceId, catalog, correlationId }) {
     if (!Array.isArray(scans) || !scans.length) return { totalReceived: 0, processedSuccess: 0, alreadyUsed: 0, rejected: 0, results: [] };
     if (!catalog || catalog.deviceId !== deviceId) throw serviceError(400, "CATALOG_DEVICE_MISMATCH", "Catalog does not belong to this scanner");
+    this.launchPolicy.assertOfflineCheckin(catalog.eventId);
     const ordered = [...scans].sort((left, right) => Number(left.sequence) - Number(right.sequence));
     const results = [];
     for (const scan of ordered) {

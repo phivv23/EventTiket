@@ -1,0 +1,10 @@
+{
+  "releaseId": "replace-with-immutable-release-digest",
+  "stage": "R0",
+  "approvedEventIds": ["replace-with-approved-event-id"],
+  "incidentCommander": "replace-with-named-owner",
+  "rollbackOwner": "replace-with-named-owner",
+  "supportOwner": "replace-with-named-owner",
+  "approver": "replace-with-named-approver",
+  "evidenceRevision": "replace-with-evidence-bundle-revision"
+}

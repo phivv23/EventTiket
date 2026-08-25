@@ -1,0 +1,12 @@
+{
+  "collectedAt": "2026-08-25T14:00:00.000Z",
+  "readiness": true,
+  "duplicatePayments": 0,
+  "duplicateMints": 0,
+  "duplicateCheckins": 0,
+  "ledgerImbalances": 0,
+  "paymentMismatches": 0,
+  "blockchainCircuitOpen": 0,
+  "criticalOperationalIssues": 0,
+  "restoreVerified": true
+}

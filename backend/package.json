@@ -12,7 +12,9 @@
     "db:clean": "node ../database/scripts/clean_slate_reset.js",
     "test": "node --test test/*.test.js",
     "test:load:smoke": "node scripts/m7-load.js",
-    "test:m7:gates": "node scripts/verify-m7-gates.js"
+    "test:m7:gates": "node scripts/verify-m7-gates.js",
+    "test:m8:gates": "node scripts/verify-m8-gates.js",
+    "evaluate:m8": "node scripts/evaluate-m8-launch.js"
   },
   "dependencies": {
     "@payos/node": "^2.0.5",

@@ -4,6 +4,7 @@ const pool = require("../config/database");
 const { generateDynamicQRPayload } = require("../qr/qr.generator");
 const { encryptPII, decryptPII, maskPII } = require("../security/encryption");
 const emailService = require("./email.service");
+const launchPolicy = require("../release/launchPolicy");
 
 class TicketService {
   /**
@@ -14,6 +15,7 @@ class TicketService {
     const { assertPurchasePaymentMethod } = require("./paymentProviderPolicy");
     const runtime = validateRuntimeConfig(process.env);
     assertPurchasePaymentMethod(runtime, paymentMethod);
+    launchPolicy.assertEvent(eventId, "purchase");
     const connection = await pool.getConnection();
     try {
       await connection.beginTransaction();

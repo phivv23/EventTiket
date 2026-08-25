@@ -69,6 +69,12 @@ test("secure runtime validates the reconciliation interval and commercial fee", 
     RECONCILIATION_INTERVAL_MS: "86400000",
     READINESS_TIMEOUT_MS: "1500",
     PLATFORM_FEE_PERCENT: "5",
+    LAUNCH_STAGE: "R0",
+    PILOT_EVENT_IDS: "event-r0",
+    PAYOS_ENVIRONMENT: "sandbox",
+    ENABLE_RESALE: "false",
+    ENABLE_OFFLINE_CHECKIN: "false",
+    LAUNCH_MUTATIONS_ENABLED: "false",
   });
   assert.equal(validateRuntimeConfig(env).platformFeePercent, 5);
   assert.throws(

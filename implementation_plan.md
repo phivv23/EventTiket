@@ -309,6 +309,17 @@ bounded load, restore drill, frontend build và contract tests. Evidence nằm t
 
 ### M8 — Rehearsal, soft launch và mở rộng (Tuần 12–16)
 
+**Trạng thái 25/08/2026:** repository implementation trên nhánh
+`codex/m8-rehearsal-soft-launch` đã có launch-stage/allowlist, feature opt-in,
+runtime stop switch, evaluator Go/No-Go, machine gate manifest, CI regressions và
+runbook. Các kiểm chứng tự động đang được chốt; 11 external gate trong
+`docs/M8_EXTERNAL_GATES.md` vẫn `NOT RUN`, nên commercial decision vẫn `NO_GO`.
+M8 engineering không tự đóng các buổi rehearsal thật.
+
+Repository verification: 12/12 M8 targeted tests, backend 156 pass/0 fail (6 DB
+integration tests do CI riêng), frontend build và 21 contract tests đều pass;
+chi tiết tại `docs/evidence/M8_ENGINEERING_EVIDENCE.md`.
+
 **R0**
 
 - Chạy event giả lập đầu-cuối với thiết bị và nhân sự thật.
