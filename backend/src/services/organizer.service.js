@@ -3,6 +3,27 @@ const { encryptSecret } = require("../security/secretEncryption");
 const { v4: uuidv4 } = require("uuid");
 const logger = require("../utils/logger");
 
+function csvCell(value) {
+  let text = String(value ?? "");
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function identityForExport(value) {
+  const { maskPII } = require("../security/encryption");
+  return maskPII(String(value || ""));
+}
+
+function publicBankSettings({ bankId, accountNumber, accountHolderName, payosClientId, payosApiKey, payosChecksumKey, payosConfigured }) {
+  return {
+    success: true,
+    bankId,
+    accountNumber,
+    accountHolderName,
+    payosConfigured: payosConfigured ?? Boolean(payosClientId && payosApiKey && payosChecksumKey),
+  };
+}
+
 class OrganizerService {
   /**
    * Create Real Event with Categories and Seating Layout
@@ -127,9 +148,9 @@ class OrganizerService {
     );
     if (rows.length === 0) {
       return {
-        bankId: "MB",
-        accountNumber: "0934567890",
-        accountHolderName: "BAN TO CHUC VIETTICKET",
+        bankId: "",
+        accountNumber: "",
+        accountHolderName: "",
         payosClientId: "",
         payosApiKey: "",
         payosChecksumKey: "",
@@ -157,26 +178,24 @@ class OrganizerService {
          bank_id = VALUES(bank_id),
          account_number = VALUES(account_number),
          account_holder_name = VALUES(account_holder_name),
-         payos_client_id = VALUES(payos_client_id),
-         payos_api_key = VALUES(payos_api_key),
-         payos_checksum_key = VALUES(payos_checksum_key)`,
+         payos_client_id = COALESCE(VALUES(payos_client_id), payos_client_id),
+         payos_api_key = COALESCE(VALUES(payos_api_key), payos_api_key),
+         payos_checksum_key = COALESCE(VALUES(payos_checksum_key), payos_checksum_key)`,
       [organizerUserId, bankId || "MB", accountNumber, accountHolderName,
        payosClientId ? encryptSecret(payosClientId, "payment") : null,
        payosApiKey ? encryptSecret(payosApiKey, "payment") : null,
        payosChecksumKey ? encryptSecret(payosChecksumKey, "payment") : null]
     );
 
-    logger.info(`[OrganizerService] Updated bank/PayOS settings for organizer ${organizerUserId}: ${bankId} - ${accountNumber}`);
+    const [configuration] = await pool.query(
+      `SELECT (payos_client_id IS NOT NULL AND payos_api_key IS NOT NULL AND payos_checksum_key IS NOT NULL) AS payos_configured
+       FROM organizer_settings WHERE user_id = ? LIMIT 1`,
+      [organizerUserId]
+    );
+    const payosConfigured = Boolean(configuration[0]?.payos_configured);
+    logger.info("organizer_payment_settings_updated", { organizerUserId, bankId, payosConfigured });
 
-    return {
-      success: true,
-      bankId,
-      accountNumber,
-      accountHolderName,
-      payosClientId,
-      payosApiKey,
-      payosChecksumKey,
-    };
+    return publicBankSettings({ bankId, accountNumber, accountHolderName, payosConfigured });
   }
 
   /**
@@ -335,14 +354,14 @@ class OrganizerService {
       const issuedDate = t.issued_at ? new Date(t.issued_at).toLocaleString("vi-VN") : "";
       const usedDate = t.used_at ? new Date(t.used_at).toLocaleString("vi-VN") : "Chưa vào cổng";
       return [
-        `"${t.ticket_code}"`,
-        `"${t.attendee_name || ""}"`,
-        `"${decryptedCard || ""}"`,
-        `"${t.category_name || "VIP"}"`,
-        `"${t.buyer_email || ""}"`,
-        `"${t.status}"`,
-        `"${issuedDate}"`,
-        `"${usedDate}"`,
+        csvCell(t.ticket_code),
+        csvCell(t.attendee_name || ""),
+        csvCell(identityForExport(decryptedCard)),
+        csvCell(t.category_name || "VIP"),
+        csvCell(t.buyer_email || ""),
+        csvCell(t.status),
+        csvCell(issuedDate),
+        csvCell(usedDate),
       ].join(",");
     });
 
@@ -357,3 +376,6 @@ class OrganizerService {
 }
 
 module.exports = new OrganizerService();
+module.exports.csvCell = csvCell;
+module.exports.identityForExport = identityForExport;
+module.exports.publicBankSettings = publicBankSettings;

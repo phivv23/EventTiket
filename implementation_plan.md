@@ -287,6 +287,13 @@ delivery) vẫn `NOT RUN` và được theo dõi tại `docs/M6_EXTERNAL_GATES.m
 
 ### M7 — Quality, security và capacity (Tuần 9–12)
 
+**Trạng thái 25/08/2026:** repository engineering đã PASS: security regression,
+MySQL/Redis M2–M7 integration, final-inventory race, Docker Redis outage/recovery,
+bounded load, restore drill, frontend build và contract tests. Evidence nằm tại
+`docs/evidence/M7_ENGINEERING_EVIDENCE.md`; runbook tại
+`docs/M7_RELEASE_RUNBOOK.md`. Chín external gate trong
+`docs/M7_EXTERNAL_GATES.md` vẫn `NOT_RUN/OPEN`, nên tiền thật/mainnet vẫn NO-GO.
+
 - Unit: state machine, crypto, price/quota và authorization.
 - Integration: MySQL/Redis, migration, rollback, outbox recovery và webhook idempotency.
 - E2E: verify account → queue → seat lock → PayOS → mint → convert → assign → QR → check-in → refund/resale.

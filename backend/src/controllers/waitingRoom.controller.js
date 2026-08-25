@@ -22,7 +22,7 @@ class WaitingRoomController {
   async dischargeBatch(req, res, next) {
     try {
       const { batchSize } = req.body;
-      const data = await waitingRoomService.dischargeBatch(req.params.eventId, batchSize);
+      const data = await waitingRoomService.dischargeBatch(req.params.eventId, batchSize, req.user);
       res.json({ success: true, data });
     } catch (err) {
       next(err);

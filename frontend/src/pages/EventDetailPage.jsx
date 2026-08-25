@@ -45,7 +45,7 @@ export default function EventDetailPage() {
 
   // Virtual Waiting Room State
   const [showWaitingRoom, setShowWaitingRoom] = useState(false);
-  const [hasAccessPass, setHasAccessPass] = useState(false);
+  const [accessPass, setAccessPass] = useState(null);
 
   // Seat Map & Lock State
   const [selectedSection, setSelectedSection] = useState(null);
@@ -244,7 +244,7 @@ export default function EventDetailPage() {
     }
 
     // If event is in high demand and user hasn't gotten accessPass yet, enter waiting room
-    if (!hasAccessPass && event?.sales_status === "GENERAL_SALE") {
+    if (!accessPass && event?.sales_status === "GENERAL_SALE") {
       setShowWaitingRoom(true);
       return;
     }
@@ -252,7 +252,7 @@ export default function EventDetailPage() {
     handleOpenPayment();
   };
 
-  const handleOpenPayment = async () => {
+  const handleOpenPayment = async (admissionPass = accessPass) => {
     setPurchasing(true);
     setError(null);
     try {
@@ -264,6 +264,7 @@ export default function EventDetailPage() {
         paymentMethod,
         seatId: selectedSeat?.id,
         lockToken: seatLockToken,
+        accessPass: admissionPass || undefined,
       });
 
       const orderData = res.data;
@@ -589,10 +590,10 @@ export default function EventDetailPage() {
         <WaitingRoomModal
           event={event}
           onAdmitted={(pass) => {
-            setHasAccessPass(true);
+            setAccessPass(pass);
             setShowWaitingRoom(false);
             toast.success("Bạn đã qua phòng chờ! Tiếp tục thanh toán...");
-            handleOpenPayment();
+            handleOpenPayment(pass);
           }}
           onClose={() => setShowWaitingRoom(false)}
         />

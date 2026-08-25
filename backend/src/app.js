@@ -30,7 +30,11 @@ const httpMetrics = new HttpMetricsRegistry();
 const redis = require("./config/redis");
 const pool = require("./config/database");
 const observabilityGuard = createObservabilityGuard({ secureMode: runtime.secureMode, token: runtime.observabilityToken });
-const checkReadiness = createReadinessCheck({ pool, redis, lifecycle: runtimeLifecycle, expectedSchemaVersion: runtime.expectedSchemaVersion });
+const checkReadiness = createReadinessCheck({
+  pool, redis, lifecycle: runtimeLifecycle,
+  expectedSchemaVersion: runtime.expectedSchemaVersion,
+  timeoutMs: runtime.readinessTimeoutMs,
+});
 let expectedEventLoopTick = Date.now() + 5000;
 const eventLoopMonitor = setInterval(() => {
   const now = Date.now();

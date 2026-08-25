@@ -13,6 +13,8 @@ const JWT_ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || JWT_SECRET;
 const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || JWT_SECRET;
 const JWT_EXPIRES_IN = process.env.JWT_ACCESS_EXPIRES_IN || process.env.JWT_EXPIRES_IN || "15m";
 const JWT_REFRESH_EXPIRES_IN = process.env.JWT_REFRESH_EXPIRES_IN || "30d";
+const JWT_ISSUER = process.env.JWT_ISSUER || "vietticket-auth";
+const JWT_AUDIENCE = process.env.JWT_AUDIENCE || "vietticket-api";
 
 class AuthService {
   constructor(options = {}) {
@@ -24,19 +26,21 @@ class AuthService {
     this.accountSecurityService = options.accountSecurityService || accountSecurityService;
     this.jwtAccessSecret = options.jwtAccessSecret || JWT_ACCESS_SECRET;
     this.jwtRefreshSecret = options.jwtRefreshSecret || JWT_REFRESH_SECRET;
+    this.jwtIssuer = options.jwtIssuer || JWT_ISSUER;
+    this.jwtAudience = options.jwtAudience || JWT_AUDIENCE;
   }
 
   async generateTokens({ userId, email, role, walletAddress }, connection = this.pool) {
     const token = this.jwt.sign(
-      { userId, email, role, walletAddress },
+      { userId, type: "access" },
       this.jwtAccessSecret,
-      { expiresIn: JWT_EXPIRES_IN }
+      { expiresIn: JWT_EXPIRES_IN, algorithm: "HS256", issuer: this.jwtIssuer, audience: this.jwtAudience }
     );
     const sessionId = uuidv4();
     const refreshToken = this.jwt.sign(
       { userId, type: "refresh", sessionId },
       this.jwtRefreshSecret,
-      { expiresIn: JWT_REFRESH_EXPIRES_IN }
+      { expiresIn: JWT_REFRESH_EXPIRES_IN, algorithm: "HS256", issuer: this.jwtIssuer, audience: this.jwtAudience }
     );
     const refreshHash = require("crypto").createHash("sha256").update(refreshToken).digest("hex");
     await connection.query(
@@ -148,7 +152,7 @@ class AuthService {
 
     let decoded;
     try {
-      decoded = this.jwt.verify(refreshToken, this.jwtRefreshSecret);
+      decoded = this.jwt.verify(refreshToken, this.jwtRefreshSecret, { algorithms: ["HS256"], issuer: this.jwtIssuer, audience: this.jwtAudience });
     } catch (err) {
       throw new Error("Invalid or expired refresh token");
     }
@@ -200,7 +204,7 @@ class AuthService {
     if (!refreshToken) return false;
     let decoded;
     try {
-      decoded = this.jwt.verify(refreshToken, this.jwtRefreshSecret);
+      decoded = this.jwt.verify(refreshToken, this.jwtRefreshSecret, { algorithms: ["HS256"], issuer: this.jwtIssuer, audience: this.jwtAudience });
     } catch {
       return false;
     }

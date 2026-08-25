@@ -67,6 +67,7 @@ test("secure runtime validates the reconciliation interval and commercial fee", 
     OUTBOX_POLL_INTERVAL_MS: "5000",
     OUTBOX_PROCESSING_LEASE_MS: "120000",
     RECONCILIATION_INTERVAL_MS: "86400000",
+    READINESS_TIMEOUT_MS: "1500",
     PLATFORM_FEE_PERCENT: "5",
   });
   assert.equal(validateRuntimeConfig(env).platformFeePercent, 5);

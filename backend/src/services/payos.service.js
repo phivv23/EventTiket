@@ -130,13 +130,7 @@ class PayOSService {
       }
     }
 
-    return {
-      client,
-      isLive,
-      clientId,
-      apiKey,
-      checksumKey,
-    };
+    return { client, isLive };
   }
 
   /**

@@ -44,6 +44,7 @@ const purchaseRTBSchema = z.object({
   }),
   seatId: z.string().min(1).optional(),
   lockToken: z.string().min(1).optional(),
+  accessPass: z.string().min(16).max(100).optional(),
 }).refine((data) => (!data.seatId && !data.lockToken) || (data.seatId && data.lockToken && data.quantity === 1), {
   message: "Seat purchase requires seatId, lockToken and quantity 1",
 });
@@ -106,6 +107,17 @@ const updateBankSettingsSchema = z.object({
   payosClientId: z.string().optional().nullable(),
   payosApiKey: z.string().optional().nullable(),
   payosChecksumKey: z.string().optional().nullable(),
+}).superRefine((data, context) => {
+  const credentials = [data.payosClientId, data.payosApiKey, data.payosChecksumKey]
+    .map((value) => String(value || "").trim());
+  const supplied = credentials.filter(Boolean).length;
+  if (supplied !== 0 && supplied !== credentials.length) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["payosClientId"],
+      message: "PayOS credentials must be supplied together",
+    });
+  }
 });
 
 const updateEventStatusSchema = z.object({

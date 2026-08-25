@@ -33,7 +33,9 @@ jobs:
           npm ci --prefix frontend
           npm ci --prefix contracts
       - name: Backend syntax check
-        run: find backend/src database/scripts -name '*.js' -print0 | xargs -0 -n1 node --check
+        run: find backend/src backend/scripts database/scripts deploy -name '*.js' -print0 | xargs -0 -n1 node --check
+      - name: Verify M7 release-gate inventory
+        run: node backend/scripts/verify-m7-gates.js
       - name: Backend tests
         run: npm --prefix backend test
       - name: Frontend build
@@ -106,6 +108,10 @@ jobs:
         env:
           M5_INTEGRATION_DB: "1"
         run: node --test backend/test/m5-db-integration.test.js
+      - name: M7 final inventory concurrency
+        env:
+          M7_INTEGRATION_DB: "1"
+        run: node --test backend/test/m7-db-concurrency.test.js
 
   dependency-audit:
     runs-on: ubuntu-latest
@@ -171,6 +177,30 @@ jobs:
           docker compose --env-file .env.pilot -f docker-compose.prod.yml up -d --wait backend-api frontend
           docker compose --env-file .env.pilot -f docker-compose.prod.yml exec -T backend-api wget --no-verbose --tries=1 --spider http://127.0.0.1:5000/health
           docker compose --env-file .env.pilot -f docker-compose.prod.yml ps
+      - name: M7 bounded load and Redis readiness chaos
+        env:
+          M7_LOAD_URL: http://127.0.0.1/health
+          M7_LOAD_REQUESTS: "400"
+          M7_LOAD_CONCURRENCY: "40"
+          M7_LOAD_TIMEOUT_MS: "3000"
+          M7_LOAD_MAX_P95_MS: "500"
+          M7_LOAD_MAX_ERROR_RATE: "0"
+          M7_LOAD_MIN_RPS: "20"
+        run: |
+          node backend/scripts/m7-load.js
+          docker compose --env-file .env.pilot -f docker-compose.prod.yml stop redis
+          docker compose --env-file .env.pilot -f docker-compose.prod.yml exec -T backend-api wget --no-verbose --tries=1 --spider http://127.0.0.1:5000/live
+          ready_response="$(docker compose --env-file .env.pilot -f docker-compose.prod.yml exec -T backend-api node -e "fetch('http://127.0.0.1:5000/ready').then(async response => console.log(response.status, await response.text()))")"
+          echo "$ready_response" | grep -Eq 'dependency_timeout|dependency_unavailable'
+          docker compose --env-file .env.pilot -f docker-compose.prod.yml start redis
+          docker compose --env-file .env.pilot -f docker-compose.prod.yml up -d --wait redis
+          for _ in {1..20}; do
+            if docker compose --env-file .env.pilot -f docker-compose.prod.yml exec -T backend-api wget --no-verbose --tries=1 --spider http://127.0.0.1:5000/ready; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
       - name: Logs on failure
         if: failure()
         run: docker compose --env-file .env.pilot -f docker-compose.prod.yml logs --no-color

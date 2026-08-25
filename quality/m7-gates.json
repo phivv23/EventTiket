@@ -1,0 +1,25 @@
+{
+  "milestone": "M7",
+  "policy": "Every automated gate must have repository evidence. External gates remain commercial blockers until independently executed and evidenced.",
+  "gates": [
+    { "id": "auth-security", "kind": "automated", "status": "AUTOMATED", "evidence": ["backend/test/m7-security-and-resilience.test.js"] },
+    { "id": "payment-replay", "kind": "automated", "status": "AUTOMATED", "evidence": ["backend/test/payment-idempotency.test.js"] },
+    { "id": "inventory-concurrency", "kind": "automated", "status": "AUTOMATED", "evidence": ["backend/test/m7-db-concurrency.test.js"] },
+    { "id": "worker-recovery", "kind": "automated", "status": "AUTOMATED", "evidence": ["backend/test/m3-db-integration.test.js"] },
+    { "id": "scanner-conflict", "kind": "automated", "status": "AUTOMATED", "evidence": ["backend/test/m4-db-integration.test.js"] },
+    { "id": "resale-race", "kind": "automated", "status": "AUTOMATED", "evidence": ["backend/test/m5-db-integration.test.js"] },
+    { "id": "redis-readiness-chaos", "kind": "automated", "status": "AUTOMATED", "evidence": [".github/workflows/pilot-ci.yml"] },
+    { "id": "capacity-smoke", "kind": "automated", "status": "AUTOMATED", "evidence": ["backend/scripts/m7-load.js", "backend/test/m7-capacity-gate.test.js"] },
+    { "id": "restore-rollback", "kind": "automated", "status": "AUTOMATED", "evidence": ["docs/evidence/M6_ENGINEERING_EVIDENCE.md", "database/scripts/restoreDrill.js"] },
+
+    { "id": "payos-e2e", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs PayOS sandbox credentials and signed provider webhook." },
+    { "id": "fuji-app-e2e", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs funded relayer and deployed Fuji contract addresses." },
+    { "id": "physical-gates", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs two real scanner devices and a controlled gate-conflict rehearsal." },
+    { "id": "managed-db-failover", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs the selected managed MySQL provider and PITR target." },
+    { "id": "managed-redis-failover", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs the selected managed Redis provider and BullMQ recovery observation." },
+    { "id": "target-alerting", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs production alert destinations and on-call acknowledgement." },
+    { "id": "target-load", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs an authenticated 2x expected-peak test in the target environment." },
+    { "id": "independent-pentest", "kind": "external", "status": "NOT_RUN", "evidence": [], "note": "Needs an independent security review and remediation evidence." },
+    { "id": "router-advisory", "kind": "external", "status": "OPEN", "evidence": [], "note": "Frontend dependency audit has a moderate React Router advisory; disposition remains open." }
+  ]
+}

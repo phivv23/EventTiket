@@ -57,7 +57,7 @@ export default function OrganizerDashboardPage() {
   // Bank & PayOS Settings State
   const [bankSettings, setBankSettings] = useState({
     bankId: "MB",
-    accountNumber: "0934567890",
+    accountNumber: "",
     accountHolderName: "BAN TO CHUC VIETTICKET",
     payosClientId: "",
     payosApiKey: "",

@@ -173,8 +173,19 @@ drill cô lập. Managed HA/PITR, private network, WAF/TLS, secret manager, mana
 signer và alert delivery trên cloud thật vẫn là external gate, không được suy diễn
 từ kết quả CI trong repo.
 
+M7 repository engineering đã PASS security/JWT/admission hardening, toàn bộ
+MySQL/Redis integration M2–M7, tranh chấp tồn kho cuối, bounded load, Redis
+outage/recovery, restore drill, frontend build và 21 contract tests. Kết quả này
+chỉ cho phép chuẩn bị M8 R0 rehearsal. PayOS sandbox thật, Fuji app E2E, hai thiết
+bị gate, managed failover/PITR, alert delivery, target load 2x R1, independent
+pentest và React Router advisory disposition vẫn `NOT_RUN/OPEN`; do đó app chưa
+được phép nhận tiền thật, dùng mainnet hoặc vận hành event không có giám sát.
+
 Xem [Pilot runbook](docs/PILOT_RUNBOOK.md) và
 [quy trình backup/restore](docs/BACKUP_RESTORE.md) trước khi triển khai. Chi tiết
+nâng cấp cuối nằm tại [M7 runbook](docs/M7_RELEASE_RUNBOOK.md),
+[M7 engineering evidence](docs/evidence/M7_ENGINEERING_EVIDENCE.md) và
+[M7 external gates](docs/M7_EXTERNAL_GATES.md). Chi tiết các mốc trước
 nằm tại [M1 release notes](docs/M1_RELEASE_NOTES.md) và
 [M2 release notes](docs/M2_RELEASE_NOTES.md). Quy trình chain nằm tại
 [M3 blockchain runbook](docs/M3_BLOCKCHAIN_RUNBOOK.md) và

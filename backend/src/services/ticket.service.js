@@ -9,7 +9,7 @@ class TicketService {
   /**
    * Primary Purchase: Buy RTB
    */
-  async purchaseRTB(userId, { eventId, categoryId, quantity = 1, paymentMethod = "PAYOS", seatId, lockToken }) {
+  async purchaseRTB(userId, { eventId, categoryId, quantity = 1, paymentMethod = "PAYOS", seatId, lockToken, accessPass }) {
     const { validateRuntimeConfig } = require("../config/runtime");
     const { assertPurchasePaymentMethod } = require("./paymentProviderPolicy");
     const runtime = validateRuntimeConfig(process.env);
@@ -30,12 +30,16 @@ class TicketService {
       }
 
       const [saleWindows] = await connection.query(
-        `SELECT sp.id FROM sales_phases sp JOIN events e ON e.id = sp.event_id
+        `SELECT sp.id, e.sales_status FROM sales_phases sp JOIN events e ON e.id = sp.event_id
          WHERE sp.event_id = ? AND sp.status = 'ACTIVE' AND NOW() BETWEEN sp.starts_at AND sp.ends_at
          AND e.sales_status IN ('PRESALE','GENERAL_SALE') AND e.event_status IN ('SCHEDULED','LIVE') LIMIT 1`,
         [eventId]
       );
       if (!saleWindows.length) throw new Error("Ticket sales are not active for this event");
+      if (saleWindows[0].sales_status === "GENERAL_SALE") {
+        const waitingRoomService = require("./waitingRoom.service");
+        await waitingRoomService.assertAccessPass(eventId, userId, accessPass);
+      }
 
       if (seatId) {
         const redis = require("../config/redis");

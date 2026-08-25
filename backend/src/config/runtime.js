@@ -3,6 +3,8 @@ const APP_MODES = new Set(["development", "pilot", "production", "test"]);
 const REQUIRED_SECURE_KEYS = [
   "JWT_ACCESS_SECRET",
   "JWT_REFRESH_SECRET",
+  "JWT_ISSUER",
+  "JWT_AUDIENCE",
   "PII_ENCRYPTION_KEY",
   "CREDENTIAL_ENCRYPTION_KEY",
   "QR_PRIVATE_KEY",
@@ -26,6 +28,7 @@ const REQUIRED_SECURE_KEYS = [
   "OBSERVABILITY_TOKEN",
   "LOG_IP_HASH_SALT",
   "EXPECTED_SCHEMA_VERSION",
+  "READINESS_TIMEOUT_MS",
   "SMTP_HOST",
   "SMTP_USER",
   "SMTP_PASS",
@@ -75,7 +78,7 @@ function validateRuntimeConfig(env = process.env) {
   if (secureMode && env.PII_ENCRYPTION_KEY === env.CREDENTIAL_ENCRYPTION_KEY) {
     throw new Error("PII and credential encryption keys must be independent");
   }
-  for (const key of ["CHAIN_ID", "BLOCKCHAIN_CONFIRMATIONS", "WORKER_CONCURRENCY", "OUTBOX_POLL_INTERVAL_MS", "OUTBOX_PROCESSING_LEASE_MS", "RECONCILIATION_INTERVAL_MS"]) {
+  for (const key of ["CHAIN_ID", "BLOCKCHAIN_CONFIRMATIONS", "WORKER_CONCURRENCY", "OUTBOX_POLL_INTERVAL_MS", "OUTBOX_PROCESSING_LEASE_MS", "RECONCILIATION_INTERVAL_MS", "READINESS_TIMEOUT_MS"]) {
     if (secureMode && (!Number.isInteger(Number(env[key])) || Number(env[key]) <= 0)) {
       throw new Error(`Invalid required pilot configuration: ${key}`);
     }
@@ -111,6 +114,8 @@ function validateRuntimeConfig(env = process.env) {
     processRole,
     signerMode,
     allowMocks: appMode === "development" && env.ALLOW_MOCKS !== "false",
+    jwtIssuer: env.JWT_ISSUER || "vietticket-auth",
+    jwtAudience: env.JWT_AUDIENCE || "vietticket-api",
     corsOrigins: (env.CORS_ORIGINS || "http://localhost:3000").split(",").map((v) => v.trim()).filter(Boolean),
     qrPrivateKey: normalizePem(env.QR_PRIVATE_KEY),
     qrPublicKey: normalizePem(env.QR_PUBLIC_KEY),
@@ -118,6 +123,7 @@ function validateRuntimeConfig(env = process.env) {
     publicAppUrl: env.PUBLIC_APP_URL || "http://localhost:3000",
     observabilityToken: env.OBSERVABILITY_TOKEN || null,
     expectedSchemaVersion: env.EXPECTED_SCHEMA_VERSION || "012_m6_production_observability.sql",
+    readinessTimeoutMs: Number(env.READINESS_TIMEOUT_MS || 1500),
     trustProxy: Number(env.TRUST_PROXY || (secureMode ? 1 : 0)),
     blockchainConfirmations: Number(env.BLOCKCHAIN_CONFIRMATIONS || (secureMode ? 2 : 1)),
     reconciliationIntervalMs: Number(env.RECONCILIATION_INTERVAL_MS || 86400000),
