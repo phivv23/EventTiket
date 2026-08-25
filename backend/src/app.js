@@ -1,14 +1,16 @@
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
-const morgan = require("morgan");
 const rateLimit = require("express-rate-limit");
-const crypto = require("crypto");
 const { validateRuntimeConfig } = require("./config/runtime");
 const { errorHandler } = require("./middlewares/error.middleware");
 const { createObservabilityGuard } = require("./middlewares/observability.middleware");
 const { RedisRateLimitStore } = require("./middlewares/redisRateLimitStore");
 const { buildAccountRateLimitKey } = require("./middlewares/accountRateLimitKey");
+const logger = require("./utils/logger");
+const { HttpMetricsRegistry } = require("./observability/httpMetrics");
+const { createRequestObservability } = require("./observability/httpMiddleware");
+const { createReadinessCheck, runtimeLifecycle } = require("./observability/readiness");
 
 // Routes
 const authRoutes = require("./routes/auth.routes");
@@ -24,12 +26,28 @@ const waitingRoomRoutes = require("./routes/waitingRoom.routes");
 
 const app = express();
 const runtime = validateRuntimeConfig(process.env);
-const metrics = { requests: 0, errors: 0, startedAt: Date.now() };
+const httpMetrics = new HttpMetricsRegistry();
 const redis = require("./config/redis");
+const pool = require("./config/database");
 const observabilityGuard = createObservabilityGuard({ secureMode: runtime.secureMode, token: runtime.observabilityToken });
+const checkReadiness = createReadinessCheck({ pool, redis, lifecycle: runtimeLifecycle, expectedSchemaVersion: runtime.expectedSchemaVersion });
+let expectedEventLoopTick = Date.now() + 5000;
+const eventLoopMonitor = setInterval(() => {
+  const now = Date.now();
+  httpMetrics.setEventLoopLag(Math.max(0, now - expectedEventLoopTick) / 1000);
+  expectedEventLoopTick = now + 5000;
+}, 5000);
+eventLoopMonitor.unref();
 
 function sharedRateLimitStore(prefix) {
   return runtime.secureMode ? new RedisRateLimitStore({ redis, prefix: `rate-limit:${prefix}:` }) : undefined;
+}
+
+function withTimeout(promise, timeoutMs = 1500) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error("Observability probe timed out")), timeoutMs); timer.unref(); }),
+  ]);
 }
 
 // Security Middlewares
@@ -44,14 +62,7 @@ app.use(cors({
 }));
 app.use(express.json({ limit: "256kb", verify: (req, _res, buf) => { req.rawBody = Buffer.from(buf); } }));
 app.use(express.urlencoded({ extended: true }));
-app.use((req, res, next) => {
-  req.requestId = req.get("x-request-id") || crypto.randomUUID();
-  res.setHeader("x-request-id", req.requestId);
-  metrics.requests++;
-  res.on("finish", () => { if (res.statusCode >= 500) metrics.errors++; });
-  next();
-});
-app.use(morgan(runtime.secureMode ? "combined" : "dev"));
+app.use(createRequestObservability({ registry: httpMetrics, logger }));
 
 // Rate limiting (Anti-bot Layer 4)
 const limiter = rateLimit({
@@ -85,19 +96,15 @@ app.use("/api/marketplace/listings/:id/buy", criticalLimiter);
 app.use("/api/marketplace/resale-orders/:id/payos", criticalLimiter);
 
 // Health & Metrics check
-app.get("/health", (req, res) => {
+function liveness(_req, res) {
   res.json({ status: "ok", timestamp: new Date().toISOString() });
-});
+}
+app.get("/health", liveness);
+app.get("/live", liveness);
 
 app.get("/ready", async (req, res) => {
-  try {
-    const pool = require("./config/database");
-    const redis = require("./config/redis");
-    await Promise.all([pool.query("SELECT 1"), redis.ping()]);
-    res.json({ status: "ready" });
-  } catch {
-    res.status(503).json({ status: "not_ready" });
-  }
+  const result = await checkReadiness();
+  res.status(result.ready ? 200 : 503).json({ status: result.ready ? "ready" : "not_ready", reason: result.reason });
 });
 
 app.get("/health/deep", observabilityGuard, async (req, res) => {
@@ -153,6 +160,15 @@ app.get("/health/deep", observabilityGuard, async (req, res) => {
 app.get("/metrics", observabilityGuard, async (req, res) => {
   const memoryUsage = process.memoryUsage();
   let pendingOutbox = 0;
+  let outboxOldestSeconds = 0;
+  let outboxDeadLetters = 0;
+  let queueWaiting = 0;
+  let queueActive = 0;
+  let queueDelayed = 0;
+  let queueFailed = 0;
+  let paymentMismatchesOpen = 0;
+  let blockchainCircuitOpen = 0;
+  let relayerBalanceWei = "0";
   let checkinConflictsOpen = 0;
   let checkinRejectedTotal = 0;
   let checkinProcessingStale = 0;
@@ -161,8 +177,13 @@ app.get("/metrics", observabilityGuard, async (req, res) => {
   let resalePayoutsPending = 0;
   try {
     const pool = require("./config/database");
-    const [[outboxRows], [attemptRows], [conflictRows], [resaleRows]] = await Promise.all([
-      pool.query("SELECT COUNT(*) count FROM outbox_events WHERE status IN ('PENDING','FAILED','PROCESSING')"),
+    const [[outboxRows], [attemptRows], [conflictRows], [resaleRows], [mismatchRows], [circuitRows]] = await Promise.all([
+      pool.query(
+        `SELECT COUNT(*) count,
+                COALESCE(MAX(TIMESTAMPDIFF(SECOND, created_at, NOW())), 0) oldest_seconds,
+                SUM(status = 'FAILED' OR dead_lettered_at IS NOT NULL) dead_letters
+         FROM outbox_events WHERE status IN ('PENDING','FAILED','PROCESSING')`
+      ),
       pool.query(
         `SELECT SUM(result = 'REJECTED') rejected_count,
                 SUM(result = 'PROCESSING' AND reported_at < DATE_SUB(NOW(), INTERVAL 2 MINUTE)) stale_count
@@ -175,21 +196,60 @@ app.get("/metrics", observabilityGuard, async (req, res) => {
                 SUM(status = 'SETTLED' AND payout_status IN ('ELIGIBLE','APPROVED')) payouts_pending
          FROM resale_orders`
       ),
+      pool.query(
+        `SELECT COUNT(*) count FROM operational_issues
+         WHERE issue_type IN ('PAYMENT_MISMATCH','RESALE_PAYMENT_MISMATCH')
+           AND status IN ('OPEN','ACKNOWLEDGED')`
+      ),
+      pool.query("SELECT COUNT(*) count FROM blockchain_circuit_breakers WHERE state = 'OPEN'"),
     ]);
     pendingOutbox = Number(outboxRows[0]?.count || 0);
+    outboxOldestSeconds = Number(outboxRows[0]?.oldest_seconds || 0);
+    outboxDeadLetters = Number(outboxRows[0]?.dead_letters || 0);
     checkinRejectedTotal = Number(attemptRows[0]?.rejected_count || 0);
     checkinProcessingStale = Number(attemptRows[0]?.stale_count || 0);
     checkinConflictsOpen = Number(conflictRows[0]?.count || 0);
     resaleEscrowPending = Number(resaleRows[0]?.escrow_pending || 0);
     resaleRefundsPending = Number(resaleRows[0]?.refunds_pending || 0);
     resalePayoutsPending = Number(resaleRows[0]?.payouts_pending || 0);
-  } catch {}
-  res.type("text/plain; version=0.0.4").send([
+    paymentMismatchesOpen = Number(mismatchRows[0]?.count || 0);
+    blockchainCircuitOpen = Number(circuitRows[0]?.count || 0);
+  } catch (error) {
+    logger.warn("metrics_database_probe_failed", { error });
+  }
+  try {
+    const { blockchainQueue } = require("./queue/blockchainQueue.client");
+    const counts = await withTimeout(blockchainQueue.getJobCounts("waiting", "active", "delayed", "failed"));
+    queueWaiting = Number(counts.waiting || 0);
+    queueActive = Number(counts.active || 0);
+    queueDelayed = Number(counts.delayed || 0);
+    queueFailed = Number(counts.failed || 0);
+  } catch (error) {
+    logger.warn("metrics_queue_probe_failed", { error });
+  }
+  try {
+    const address = process.env.RELAYER_SIGNER_ADDRESS;
+    if (/^0x[0-9a-f]{40}$/i.test(address || "")) {
+      const { provider } = require("./config/blockchain");
+      relayerBalanceWei = String(await withTimeout(provider.getBalance(address)));
+    }
+  } catch (error) {
+    logger.warn("metrics_relayer_probe_failed", { error });
+  }
+  res.type("text/plain; version=0.0.4").send(httpMetrics.toPrometheus() + [
     "# HELP vietticket_uptime_seconds Process uptime", "# TYPE vietticket_uptime_seconds gauge", `vietticket_uptime_seconds ${process.uptime()}`,
-    "# TYPE vietticket_http_requests_total counter", `vietticket_http_requests_total ${metrics.requests}`,
-    "# TYPE vietticket_http_errors_total counter", `vietticket_http_errors_total ${metrics.errors}`,
     "# TYPE vietticket_process_resident_memory_bytes gauge", `vietticket_process_resident_memory_bytes ${memoryUsage.rss}`,
+    "# TYPE vietticket_process_heap_used_bytes gauge", `vietticket_process_heap_used_bytes ${memoryUsage.heapUsed}`,
     "# TYPE vietticket_outbox_pending gauge", `vietticket_outbox_pending ${pendingOutbox}`,
+    "# HELP vietticket_outbox_oldest_seconds Age of the oldest unfinished outbox event", "# TYPE vietticket_outbox_oldest_seconds gauge", `vietticket_outbox_oldest_seconds ${outboxOldestSeconds}`,
+    "# HELP vietticket_outbox_dead_letter_total Dead-lettered outbox events", "# TYPE vietticket_outbox_dead_letter_total gauge", `vietticket_outbox_dead_letter_total ${outboxDeadLetters}`,
+    "# TYPE vietticket_blockchain_queue_waiting gauge", `vietticket_blockchain_queue_waiting ${queueWaiting}`,
+    "# TYPE vietticket_blockchain_queue_active gauge", `vietticket_blockchain_queue_active ${queueActive}`,
+    "# TYPE vietticket_blockchain_queue_delayed gauge", `vietticket_blockchain_queue_delayed ${queueDelayed}`,
+    "# TYPE vietticket_blockchain_queue_failed gauge", `vietticket_blockchain_queue_failed ${queueFailed}`,
+    "# HELP vietticket_payment_mismatches_open Unresolved primary or resale payment mismatches", "# TYPE vietticket_payment_mismatches_open gauge", `vietticket_payment_mismatches_open ${paymentMismatchesOpen}`,
+    "# HELP vietticket_relayer_balance_wei Relayer native-token balance in wei", "# TYPE vietticket_relayer_balance_wei gauge", `vietticket_relayer_balance_wei ${relayerBalanceWei}`,
+    "# HELP vietticket_blockchain_circuit_open Open blockchain delivery circuit breakers", "# TYPE vietticket_blockchain_circuit_open gauge", `vietticket_blockchain_circuit_open ${blockchainCircuitOpen}`,
     "# HELP vietticket_checkin_conflicts_open Unresolved cross-gate check-in conflicts", "# TYPE vietticket_checkin_conflicts_open gauge", `vietticket_checkin_conflicts_open ${checkinConflictsOpen}`,
     "# HELP vietticket_checkin_rejected_total Persisted rejected check-in attempts", "# TYPE vietticket_checkin_rejected_total counter", `vietticket_checkin_rejected_total ${checkinRejectedTotal}`,
     "# HELP vietticket_checkin_processing_stale Check-in attempts processing for more than two minutes", "# TYPE vietticket_checkin_processing_stale gauge", `vietticket_checkin_processing_stale ${checkinProcessingStale}`,

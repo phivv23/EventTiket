@@ -88,7 +88,7 @@ jobs:
         run: |
           node database/scripts/migrate.js
           node database/scripts/migrate.js
-      - name: Verify M1-M5 schema and history
+      - name: Verify M1-M6 schema and history
         run: node database/scripts/verifyMigration.js
       - name: M2 payment ledger integration
         env:
@@ -151,6 +151,19 @@ jobs:
         run: docker compose --env-file .env.pilot -f docker-compose.prod.yml config --quiet
       - name: Build application images
         run: docker compose --env-file .env.pilot -f docker-compose.prod.yml build backend-api frontend
+      - name: Validate digest-pinned Kubernetes contract
+        env:
+          BACKEND_IMAGE: ghcr.io/phivv23/vietticket-backend@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          FRONTEND_IMAGE: ghcr.io/phivv23/vietticket-frontend@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          RELEASE_ID: m6-ci
+          RELEASE_SLOT: green
+          PRODUCTION_HOST: ci.example.vn
+          TLS_SECRET_NAME: vietticket-ci-tls
+        run: node deploy/kubernetes/render.js > /tmp/vietticket-m6.yaml
+      - name: M6 isolated MySQL restore drill
+        env:
+          DRILL_BACKEND_IMAGE: vietticket-backend:pilot
+        run: node database/scripts/restoreDrill.js
       - name: Smoke infrastructure containers
         run: |
           docker compose --env-file .env.pilot -f docker-compose.prod.yml up -d --wait mysql redis

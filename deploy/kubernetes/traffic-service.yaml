@@ -1,0 +1,44 @@
+# Do not apply this file during candidate deployment. Promotion is a deliberate
+# patch of the slot selector after candidate readiness, smoke and reconciliation.
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  namespace: vietticket-production
+spec:
+  selector:
+    app: vietticket-api
+    slot: blue
+  ports: [{ name: http, port: 5000, targetPort: http }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vietticket-frontend
+  namespace: vietticket-production
+spec:
+  selector:
+    app: vietticket-frontend
+    slot: blue
+  ports: [{ name: http, port: 80, targetPort: http }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: vietticket-production
+  namespace: vietticket-production
+  annotations:
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/hsts: "true"
+    nginx.ingress.kubernetes.io/hsts-max-age: "31536000"
+spec:
+  tls:
+    - hosts: ["tickets.example.vn"]
+      secretName: vietticket-production-tls
+  rules:
+    - host: tickets.example.vn
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: vietticket-frontend, port: { number: 80 } } }

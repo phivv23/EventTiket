@@ -27,6 +27,8 @@ function completeSecureEnv() {
     CORS_ORIGINS: "https://app.example",
     PUBLIC_APP_URL: "https://app.example",
     OBSERVABILITY_TOKEN: "observability-secret",
+    LOG_IP_HASH_SALT: "independent-log-ip-hash-salt",
+    EXPECTED_SCHEMA_VERSION: "012_m6_production_observability.sql",
     QR_KEY_VERSION: "v1",
     CHAIN_ID: "43113",
     BLOCKCHAIN_CONFIRMATIONS: "2",
@@ -288,7 +290,7 @@ test("backend container healthcheck targets the IPv4 listener", () => {
   const fs = require("node:fs");
   const path = require("node:path");
   const dockerfile = fs.readFileSync(path.join(__dirname, "..", "Dockerfile"), "utf8");
-  assert.match(dockerfile, /http:\/\/127\.0\.0\.1:5000\/health/);
+  assert.match(dockerfile, /http:\/\/127\.0\.0\.1:5000\/live/);
   assert.doesNotMatch(dockerfile, /http:\/\/localhost:5000\/health/);
 });
 
@@ -296,7 +298,7 @@ test("frontend container healthcheck targets the IPv4 listener", () => {
   const fs = require("node:fs");
   const path = require("node:path");
   const dockerfile = fs.readFileSync(path.join(__dirname, "..", "..", "frontend", "Dockerfile"), "utf8");
-  assert.match(dockerfile, /http:\/\/127\.0\.0\.1\//);
+  assert.match(dockerfile, /http:\/\/127\.0\.0\.1:8080\//);
   assert.doesNotMatch(dockerfile, /http:\/\/localhost\//);
 });
 

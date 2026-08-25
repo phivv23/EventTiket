@@ -255,6 +255,14 @@ listing ID và bắt buộc chain-confirm trước khi mở listing cho thanh to
 
 ### M6 — Hạ tầng production và observability (Tuần 7–11)
 
+**Trạng thái 25/08/2026:** M6 repository engineering `PASS`: image/digest contract,
+workload tách biệt, non-root/read-only/resources, blue-green traffic separation,
+trace/log redaction, latency/saturation metrics, readiness theo schema, audit bất
+biến, alert rules, restore cô lập và rollback M6 -> M5 -> M6 đều đã được diễn tập.
+Bằng chứng nằm tại `docs/evidence/M6_ENGINEERING_EVIDENCE.md`. Các gate cloud thật
+(HA/PITR, private network, WAF/TLS, secret manager, managed signer và alert
+delivery) vẫn `NOT RUN` và được theo dõi tại `docs/M6_EXTERNAL_GATES.md`.
+
 - Managed MySQL có HA/PITR và managed Redis phù hợp cho queue.
 - HTTPS, HSTS, WAF/CDN, DNS/certificate rotation và private DB/Redis network.
 - Secret manager cho JWT, encryption keys, PayOS, SMTP và relayer; có rotation runbook.

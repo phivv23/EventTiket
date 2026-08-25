@@ -166,6 +166,13 @@ compensation/refund, seller payout, reconciliation/metrics và back-office. PayO
 sandbox thật, KYC/thuế, managed signer rehearsal, audit ABI mới và M6–M7 vẫn là
 điều kiện bắt buộc trước khi nhận tiền thật.
 
+M6 engineering bổ sung W3C trace/correlation, JSON log có redaction, Prometheus
+latency/saturation và commercial metrics, readiness theo migration, audit log bất
+biến, image pin theo digest, Kubernetes blue-green contract, alert rules và restore
+drill cô lập. Managed HA/PITR, private network, WAF/TLS, secret manager, managed
+signer và alert delivery trên cloud thật vẫn là external gate, không được suy diễn
+từ kết quả CI trong repo.
+
 Xem [Pilot runbook](docs/PILOT_RUNBOOK.md) và
 [quy trình backup/restore](docs/BACKUP_RESTORE.md) trước khi triển khai. Chi tiết
 nằm tại [M1 release notes](docs/M1_RELEASE_NOTES.md) và
@@ -178,3 +185,8 @@ còn mở được khóa tại [M3 remaining gates](docs/M3_REMAINING_GATES.md);
 gate nằm tại [M4 check-in runbook](docs/M4_CHECKIN_RUNBOOK.md).
 Luồng marketplace nằm tại [M5 runbook](docs/M5_MARKETPLACE_RUNBOOK.md) và
 [M5 Fuji evidence](docs/evidence/M5_FUJI_MARKETPLACE_EVIDENCE.md).
+Hạ tầng production nằm tại [M6 runbook](docs/M6_PRODUCTION_RUNBOOK.md),
+[M6 specification](docs/M6_PRODUCTION_OBSERVABILITY_SPEC.md) và
+[external gate register](docs/M6_EXTERNAL_GATES.md). Kết quả restore, rollback,
+smoke và regression được ghi tại
+[M6 engineering evidence](docs/evidence/M6_ENGINEERING_EVIDENCE.md).

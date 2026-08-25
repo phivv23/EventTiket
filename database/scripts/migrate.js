@@ -7,6 +7,12 @@ const { discoverMigrationFiles, loadMigration } = require("./migrationPlan");
 const LOCK_NAME = "vietticket_schema_migrations";
 const LEGACY_BASELINE_LAST = "006_pilot_security_and_delivery.sql";
 
+function scopeMigrationSql(sql) {
+  return String(sql)
+    .replace(/^\s*CREATE DATABASE IF NOT EXISTS\s+`vietticket_db`[^;]*;\s*$/gim, "")
+    .replace(/^\s*USE\s+`vietticket_db`\s*;\s*$/gim, "");
+}
+
 async function acquireMigrationLock(connection) {
   const [rows] = await connection.query("SELECT GET_LOCK(?, 30) AS acquired", [LOCK_NAME]);
   if (Number(rows[0]?.acquired) !== 1) throw new Error("Could not acquire database migration lock");
@@ -80,7 +86,7 @@ async function main() {
         if (rows[0].checksum !== checksum) throw new Error(`Applied migration was modified: ${version}`);
         continue;
       }
-      await connection.query(sql);
+      await connection.query(scopeMigrationSql(sql));
       await connection.query("INSERT INTO schema_migrations (version, checksum) VALUES (?, ?)", [version, checksum]);
       console.log(`Applied ${version}`);
     }
@@ -100,4 +106,5 @@ module.exports = {
   releaseMigrationLock,
   legacyPilotSchemaIsComplete,
   baselineLegacyPilotSchema,
+  scopeMigrationSql,
 };

@@ -47,7 +47,8 @@ có duplicate mint/payment/check-in.
 
 Theo dõi API error/latency, payment mismatch, failed check-in, queue depth, tuổi
 outbox lâu nhất, dead-letter count, RPC error và số dư relayer. Mọi request cần có
-correlation ID. Health công khai không được lộ lỗi nội bộ hoặc secret.
+correlation ID. `/live` chỉ kiểm tra tiến trình; `/ready` kiểm tra dependency và
+schema. Health công khai không được lộ lỗi nội bộ hoặc secret.
 
 | Sự cố | Phản ứng đầu tiên |
 | --- | --- |

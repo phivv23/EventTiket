@@ -1,0 +1,65 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: vietticket-production-alerts
+  namespace: monitoring
+  labels: { app: vietticket, release-gate: m6 }
+spec:
+  groups:
+    - name: vietticket.slo
+      rules:
+        - alert: VietTicketApiAvailabilityBurn
+          expr: |
+            sum(rate(vietticket_http_requests_total{status=~"5.."}[5m]))
+              / clamp_min(sum(rate(vietticket_http_requests_total[5m])), 0.001) > 0.01
+          for: 5m
+          labels: { severity: critical, owner: platform-oncall }
+          annotations:
+            summary: API error budget is burning above the 99.9 percent SLO
+            runbook_url: https://github.com/phivv23/EventTiket/blob/main/docs/M6_PRODUCTION_RUNBOOK.md#api-slo-burn
+        - alert: VietTicketCheckoutLatency
+          expr: |
+            histogram_quantile(0.95,
+              sum by (le) (rate(vietticket_http_request_duration_seconds_bucket{route=~"/api/(tickets/purchase-rtb|marketplace/listings/:id/buy)"}[5m]))) > 0.5
+          for: 10m
+          labels: { severity: warning, owner: platform-oncall }
+          annotations:
+            summary: Checkout API p95 exceeds 500 milliseconds
+            runbook_url: https://github.com/phivv23/EventTiket/blob/main/docs/M6_PRODUCTION_RUNBOOK.md#latency-or-saturation
+    - name: vietticket.money-and-delivery
+      rules:
+        - alert: VietTicketPaymentMismatch
+          expr: vietticket_payment_mismatches_open > 0
+          for: 1m
+          labels: { severity: critical, owner: payments-oncall }
+          annotations:
+            summary: A verified payment does not match its immutable order snapshot
+            runbook_url: https://github.com/phivv23/EventTiket/blob/main/docs/M6_PRODUCTION_RUNBOOK.md#payment-mismatch
+        - alert: VietTicketOutboxBacklog
+          expr: vietticket_outbox_oldest_seconds > 60 or vietticket_blockchain_queue_waiting > 100
+          for: 5m
+          labels: { severity: critical, owner: platform-oncall }
+          annotations:
+            summary: Durable blockchain delivery is outside its 60 second objective
+            runbook_url: https://github.com/phivv23/EventTiket/blob/main/docs/M6_PRODUCTION_RUNBOOK.md#queue-or-outbox-backlog
+        - alert: VietTicketRpcCircuitOpen
+          expr: vietticket_blockchain_circuit_open > 0
+          for: 1m
+          labels: { severity: critical, owner: blockchain-oncall }
+          annotations:
+            summary: Blockchain circuit breaker is open
+            runbook_url: https://github.com/phivv23/EventTiket/blob/main/docs/M6_PRODUCTION_RUNBOOK.md#rpc-outage
+        - alert: VietTicketRelayerLowBalance
+          expr: vietticket_relayer_balance_wei < 10000000000000000
+          for: 5m
+          labels: { severity: critical, owner: blockchain-oncall }
+          annotations:
+            summary: Relayer balance is below the configured safe floor
+            runbook_url: https://github.com/phivv23/EventTiket/blob/main/docs/M6_PRODUCTION_RUNBOOK.md#relayer-low-balance
+        - alert: VietTicketGateConflict
+          expr: vietticket_checkin_conflicts_open > 0
+          for: 1m
+          labels: { severity: critical, owner: venue-oncall }
+          annotations:
+            summary: At least one cross-gate ticket conflict is unresolved
+            runbook_url: https://github.com/phivv23/EventTiket/blob/main/docs/M6_PRODUCTION_RUNBOOK.md#gate-conflict

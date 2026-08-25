@@ -28,6 +28,18 @@ outbox idempotent.
 
 ## Restore drill
 
+M6 provides a disposable local rehearsal that keeps the SQL dump in memory,
+restores into a second isolated MySQL container, verifies all 12 migrations, the
+sentinel and immutable audit triggers, then removes both containers and network:
+
+~~~bash
+docker build -f backend/Dockerfile -t vietticket-backend:m6-drill .
+DRILL_BACKEND_IMAGE=vietticket-backend:m6-drill node database/scripts/restoreDrill.js
+~~~
+
+This proves the application restore procedure, not managed-provider PITR or HA.
+Production still requires a provider point-in-time restore and encrypted evidence.
+
 1. Tạo stack/volume cô lập; không restore đè lên pilot đang chạy.
 2. Kiểm tra checksum và giải mã backup trong vùng tạm bảo vệ.
 3. Import MySQL:

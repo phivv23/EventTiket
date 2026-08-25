@@ -88,15 +88,21 @@ async function main() {
     const appliedCount = Number(history[0]?.count);
     const tableCount = Number(tables[0]?.count);
     const requiredTableCount = REQUIRED_M1_TABLES.length + REQUIRED_M2_TABLES.length + REQUIRED_M3_TABLES.length + REQUIRED_M4_TABLES.length + REQUIRED_M5_TABLES.length;
-    if (appliedCount < 11) throw new Error(`Expected at least 11 migrations, found ${appliedCount}`);
+    const [auditTriggers] = await connection.query(
+      `SELECT COUNT(*) AS count FROM information_schema.triggers
+       WHERE trigger_schema = DATABASE() AND event_object_table = 'audit_logs'
+         AND trigger_name IN ('block_audit_logs_update','block_audit_logs_delete')`
+    );
+    if (appliedCount < 12) throw new Error(`Expected at least 12 migrations, found ${appliedCount}`);
     if (tableCount !== requiredTableCount) {
       throw new Error(`Expected ${requiredTableCount} M1/M2/M3/M4 tables, found ${tableCount}`);
     }
     if (Number(m3Columns[0]?.count) !== 5) throw new Error("M3 blockchain transaction lifecycle columns are incomplete");
     if (Number(m4Columns[0]?.count) !== 10) throw new Error("M4 check-in security columns are incomplete");
     if (Number(m5Columns[0]?.count) !== 8) throw new Error("M5 marketplace settlement columns are incomplete");
+    if (Number(auditTriggers[0]?.count) !== 2) throw new Error("audit_logs immutable triggers are incomplete");
 
-    console.log(`Migration verification passed: ${appliedCount} migrations, ${tableCount} M1/M2/M3/M4/M5 tables`);
+    console.log(`Migration verification passed: ${appliedCount} migrations, ${tableCount} M1-M6 required tables`);
   } finally {
     await connection.end();
   }
