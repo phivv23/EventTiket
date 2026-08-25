@@ -5,6 +5,7 @@ const logger = require("../utils/logger");
 const { validateRuntimeConfig } = require("../config/runtime");
 const { decryptSecret } = require("../security/secretEncryption");
 const paymentService = require("./payment.service");
+const resaleSettlementService = require("./resale-settlement.service");
 const { normalizePayOSWebhookData } = require("./payosWebhookValidation");
 const { createHttpError } = require("../utils/httpError");
 
@@ -12,7 +13,90 @@ class PayOSService {
   constructor(options = {}) {
     this.pool = options.pool || pool;
     this.paymentService = options.paymentService || paymentService;
+    this.resaleSettlementService = options.resaleSettlementService || resaleSettlementService;
     this.PayOS = options.PayOS || PayOS;
+  }
+
+  async createResalePaymentLink(resaleOrderId, userId, baseUrl = "http://localhost:3000") {
+    const [orders] = await this.pool.query(
+      `SELECT ro.*, e.name event_name, e.organizer_id, ro.expires_at > NOW() AS payment_window_open
+       FROM resale_orders ro JOIN events e ON e.id = ro.event_id
+       WHERE ro.id = ? AND ro.buyer_user_id = ?`,
+      [resaleOrderId, userId]
+    );
+    if (!orders.length) throw createHttpError(404, "Resale order not found or unauthorized", "RESALE_ORDER_NOT_FOUND");
+    const order = orders[0];
+    if (order.status !== "PAYMENT_PENDING") throw createHttpError(409, "Resale order is not payable", "RESALE_NOT_PAYABLE");
+    if (Number(order.payment_window_open) !== 1) throw createHttpError(409, "Resale payment window has expired", "RESALE_PAYMENT_EXPIRED");
+
+    const numericMatch = String(order.order_code).replace(/\D/g, "");
+    const orderCodeInt = Number(numericMatch);
+    if (!Number.isSafeInteger(orderCodeInt) || orderCodeInt <= 0) throw new Error("Resale order code is not PayOS-compatible");
+    const amount = Number(order.gross_amount);
+    const description = `RESALE ${order.order_code}`.slice(0, 25);
+    const returnUrl = process.env.PAYOS_RETURN_URL || `${baseUrl}/marketplace?resaleOrderId=${order.id}&status=success`;
+    const cancelUrl = process.env.PAYOS_CANCEL_URL || `${baseUrl}/marketplace?resaleOrderId=${order.id}&status=cancelled`;
+
+    await this.pool.query(
+      `INSERT INTO resale_payment_attempts
+       (id,resale_order_id,provider,provider_order_code,amount,currency,status,expires_at)
+       VALUES (UUID(), ?, 'PAYOS', ?, ?, 'VND', 'CREATED', ?)
+       ON DUPLICATE KEY UPDATE amount = VALUES(amount), expires_at = VALUES(expires_at), updated_at = NOW()`,
+      [order.id, String(orderCodeInt), amount, order.expires_at]
+    );
+
+    // M5 pilot deliberately uses the single platform PayOS sandbox account. Per-organizer
+    // credentials cannot be selected securely before a webhook signature is verified.
+    const { client, isLive } = await this.getPayOSClient();
+    if (isLive && client && client.paymentRequests) {
+      let timeoutId;
+      try {
+        const timeoutPromise = new Promise((_, reject) => {
+          timeoutId = setTimeout(() => reject(new Error("PayOS API timeout after 3.5s")), 3500);
+        });
+        const paymentLinkRes = await Promise.race([
+          client.paymentRequests.create({
+            orderCode: orderCodeInt,
+            amount,
+            description,
+            items: [{ name: `Resale - ${order.event_name}`.slice(0, 50), quantity: 1, price: amount }],
+            returnUrl,
+            cancelUrl,
+          }),
+          timeoutPromise,
+        ]);
+        await this.pool.query(
+          `UPDATE resale_payment_attempts SET status = 'PENDING', provider_reference = ?, checkout_url = ?
+           WHERE provider = 'PAYOS' AND provider_order_code = ?`,
+          [String(paymentLinkRes.paymentLinkId || ""), paymentLinkRes.checkoutUrl || null, String(orderCodeInt)]
+        );
+        return {
+          success: true, mode: "LIVE", resaleOrderId: order.id, orderCode: order.order_code,
+          payosOrderCode: orderCodeInt, amount, checkoutUrl: paymentLinkRes.checkoutUrl,
+          qrCode: paymentLinkRes.qrCode, paymentLinkId: paymentLinkRes.paymentLinkId,
+          status: paymentLinkRes.status,
+        };
+      } catch (error) {
+        await this.pool.query(
+          `UPDATE resale_payment_attempts SET status = 'FAILED', last_error = ?, completed_at = NOW()
+           WHERE provider = 'PAYOS' AND provider_order_code = ?`,
+          [error.message.slice(0, 1000), String(orderCodeInt)]
+        );
+        if (!validateRuntimeConfig(process.env).allowMocks) throw createHttpError(503, "PayOS is temporarily unavailable", "PAYOS_UNAVAILABLE");
+      } finally { if (timeoutId) clearTimeout(timeoutId); }
+    }
+    if (!validateRuntimeConfig(process.env).allowMocks) throw createHttpError(503, "PayOS credentials are not configured", "PAYOS_UNAVAILABLE");
+
+    const checkoutUrl = `https://pay.payos.vn/web/demo_${orderCodeInt}`;
+    await this.pool.query(
+      `UPDATE resale_payment_attempts SET status = 'PENDING', provider_reference = ?, checkout_url = ?
+       WHERE provider = 'PAYOS' AND provider_order_code = ?`,
+      [`payos-sim-${orderCodeInt}`, checkoutUrl, String(orderCodeInt)]
+    );
+    return {
+      success: true, mode: "DEVELOPMENT_MOCK", resaleOrderId: order.id, orderCode: order.order_code,
+      payosOrderCode: orderCodeInt, amount, checkoutUrl, paymentLinkId: `payos-sim-${orderCodeInt}`, status: "PENDING",
+    };
   }
 
   /**
@@ -237,7 +321,22 @@ class PayOSService {
     const [orders] = await this.pool.query("SELECT * FROM orders WHERE payos_order_code = ?", [normalized.providerOrderCode]);
 
     if (orders.length === 0) {
-      throw createHttpError(404, `Order with PayOS code ${normalized.providerOrderCode} not found`, "PAYMENT_ORDER_NOT_FOUND");
+      const [resaleAttempts] = await this.pool.query(
+        "SELECT resale_order_id FROM resale_payment_attempts WHERE provider = 'PAYOS' AND provider_order_code = ?",
+        [normalized.providerOrderCode]
+      );
+      if (!resaleAttempts.length) {
+        throw createHttpError(404, `Order with PayOS code ${normalized.providerOrderCode} not found`, "PAYMENT_ORDER_NOT_FOUND");
+      }
+      return this.resaleSettlementService.processPaymentWebhook({
+        transactionId: normalized.transactionId,
+        amount: normalized.amount,
+        currency: normalized.currency,
+        status: normalized.status,
+        rawPayload: webhookPayload,
+        rawBodyHash,
+        providerOrderCode: normalized.providerOrderCode,
+      });
     }
 
     const order = orders[0];

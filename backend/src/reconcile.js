@@ -4,6 +4,7 @@ const { ChainReconciliationService } = require("./services/chainReconciliation.s
 const { provider } = require("./config/blockchain");
 const pool = require("./config/database");
 const logger = require("./utils/logger");
+const resaleSettlementService = require("./services/resale-settlement.service");
 
 const intervalMs = Math.max(60000, Number(process.env.RECONCILIATION_INTERVAL_MS || 86400000));
 let timer;
@@ -13,11 +14,12 @@ async function runOnce() {
   if (running) return;
   running = true;
   try {
+    const resaleExpiry = await resaleSettlementService.expireReservations();
     const [commercial, blockchain] = await Promise.all([
       reconciliationService.run(),
       new ChainReconciliationService({ provider }).run(),
     ]);
-    const summary = { commercial, blockchain };
+    const summary = { resaleExpiry, commercial, blockchain };
     logger.info(`[Reconciliation] completed: ${JSON.stringify(summary)}`);
   } catch (error) {
     logger.error(`[Reconciliation] failed: ${error.message}`);

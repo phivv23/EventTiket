@@ -88,7 +88,7 @@ jobs:
         run: |
           node database/scripts/migrate.js
           node database/scripts/migrate.js
-      - name: Verify M1-M4 schema and history
+      - name: Verify M1-M5 schema and history
         run: node database/scripts/verifyMigration.js
       - name: M2 payment ledger integration
         env:
@@ -102,6 +102,10 @@ jobs:
         env:
           M4_INTEGRATION_DB: "1"
         run: node --test backend/test/m4-db-integration.test.js
+      - name: M5 marketplace settlement integration
+        env:
+          M5_INTEGRATION_DB: "1"
+        run: node --test backend/test/m5-db-integration.test.js
 
   dependency-audit:
     runs-on: ubuntu-latest

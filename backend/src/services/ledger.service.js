@@ -5,6 +5,12 @@ const {
   buildRefundEntries,
   buildPayoutEntries,
 } = require("../domain/ledger");
+const {
+  buildResaleEscrowEntries,
+  buildResaleSettlementEntries,
+  buildResaleRefundEntries,
+  buildSellerPayoutEntries,
+} = require("../domain/resale");
 
 class LedgerService {
   async postJournal(connection, {
@@ -77,6 +83,53 @@ class LedgerService {
       currency,
       entries: buildPayoutEntries({ amount }),
       metadata,
+    });
+  }
+
+  postResaleEscrow(connection, { resaleOrderId, paymentId, amount, currency = "VND" }) {
+    return this.postJournal(connection, {
+      idempotencyKey: `RESALE_ESCROW:${paymentId}`,
+      journalType: "RESALE_ESCROW",
+      referenceType: "RESALE_PAYMENT",
+      referenceId: paymentId,
+      currency,
+      entries: buildResaleEscrowEntries({ amount }),
+      metadata: { resaleOrderId },
+    });
+  }
+
+  postResaleSettlement(connection, { resaleOrderId, grossAmount, platformFeeAmount, organizerRoyaltyAmount, sellerNetAmount, currency = "VND" }) {
+    return this.postJournal(connection, {
+      idempotencyKey: `RESALE_SETTLEMENT:${resaleOrderId}`,
+      journalType: "RESALE_SETTLEMENT",
+      referenceType: "RESALE_ORDER",
+      referenceId: resaleOrderId,
+      currency,
+      entries: buildResaleSettlementEntries({ grossAmount, platformFeeAmount, organizerRoyaltyAmount, sellerNetAmount }),
+    });
+  }
+
+  postResaleRefund(connection, { resaleOrderId, refundId, amount, currency = "VND" }) {
+    return this.postJournal(connection, {
+      idempotencyKey: `RESALE_REFUND:${refundId}`,
+      journalType: "RESALE_REFUND",
+      referenceType: "RESALE_REFUND",
+      referenceId: refundId,
+      currency,
+      entries: buildResaleRefundEntries({ amount }),
+      metadata: { resaleOrderId },
+    });
+  }
+
+  postSellerPayout(connection, { resaleOrderId, payoutId, amount, currency = "VND" }) {
+    return this.postJournal(connection, {
+      idempotencyKey: `SELLER_PAYOUT:${payoutId}`,
+      journalType: "SELLER_PAYOUT",
+      referenceType: "RESALE_PAYOUT",
+      referenceId: payoutId,
+      currency,
+      entries: buildSellerPayoutEntries({ amount }),
+      metadata: { resaleOrderId },
     });
   }
 }

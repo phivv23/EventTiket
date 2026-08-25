@@ -20,10 +20,9 @@ async function main() {
   const ticketMarketplaceAddress = await ticketMarketplace.getAddress();
   console.log(" TicketMarketplace deployed to:", ticketMarketplaceAddress);
 
-  // Grant OPERATOR_ROLE in TicketRight to Marketplace
-  const OPERATOR_ROLE = await ticketRight.OPERATOR_ROLE();
-  await ticketRight.grantRole(OPERATOR_ROLE, ticketMarketplaceAddress);
-  console.log(" Granted OPERATOR_ROLE to TicketMarketplace contract");
+  const MARKETPLACE_ROLE = await ticketRight.MARKETPLACE_ROLE();
+  await ticketRight.grantRole(MARKETPLACE_ROLE, ticketMarketplaceAddress);
+  console.log(" Granted MARKETPLACE_ROLE to TicketMarketplace contract");
 
   // 3. Deploy TicketRegistry
   const TicketRegistry = await hre.ethers.getContractFactory("TicketRegistry");

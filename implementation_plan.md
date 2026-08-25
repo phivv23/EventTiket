@@ -227,7 +227,17 @@ queue/used-set trong IndexedDB. Chi tiết tại `docs/M4_CHECKIN_SECURITY_SPEC.
 
 ### M5 — Marketplace, escrow và payout (Tuần 6–10)
 
-Chỉ bắt đầu sau khi M2 và M3 ổn định.
+**Trạng thái 25/08/2026:** engineering implementation, MySQL/Redis integration và
+Fuji ABI canary đã PASS. Release Fuji M5 là `1877a499...45c885`; listing on-chain,
+hai buyer, webhook lặp, escrow/settlement, chain failure/refund, payout, cancel,
+expiry và vé used/converted đều có automated evidence. Có thể bắt đầu M6 nhưng
+chưa bật tiền thật vì PayOS sandbox thật, KYC/thuế, managed signer, audit độc lập
+ABI mới và các gate M4/M6/M7 còn mở. Runbook: `docs/M5_MARKETPLACE_RUNBOOK.md`.
+
+**Quyết định ABI:** ABI M3 cũ không thể tạo custodial listing qua backend và UUID
+Web2 không thể dùng làm `uint256 listingId`. M5 thêm operator listing với
+`MARKETPLACE_ROLE` riêng chỉ cấp cho contract Marketplace, lưu numeric chain
+listing ID và bắt buộc chain-confirm trước khi mở listing cho thanh toán.
 
 - Tạo `resale_orders` liên kết listing, buyer, seller, payment attempt, refund và payout.
 - State machine: `ACTIVE → RESERVED → PAYMENT_PENDING → PENDING_CHAIN → SETTLED`, kèm timeout/compensation.

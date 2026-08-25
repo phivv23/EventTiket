@@ -16,8 +16,10 @@ duyệt mainnet hoặc tiền thật.
 
 ## Ranh giới phát hành
 
-- Fuji release `32c2a5ae...689388` chỉ là testnet evidence, không chứa tài sản có
-  giá trị thật.
+- Fuji release M3 `32c2a5ae...689388` đã bị supersede bởi M5 release
+  `1877a499...45c885` sau thay đổi ABI marketplace. Mọi audit/release sau M5 phải
+  dùng bytecode/ABI/manifest mới; release cũ chỉ còn là historical evidence.
+- Fuji release mới chỉ là testnet evidence, không chứa tài sản có giá trị thật.
 - Không bật mainnet, resale settlement hoặc tiền thật trước khi các gate phía trên
   được đóng và M4/M5/M6/M7 đạt acceptance tương ứng.
 - PayOS live, thiết bị gate thật và runbook sự cố là gate của các milestone khác;

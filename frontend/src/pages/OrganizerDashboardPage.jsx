@@ -36,6 +36,10 @@ const OPERATION_LABELS = {
   REFUND_PENDING: "Hoàn tiền chờ xử lý",
   OUTBOX_CHAIN_MISMATCH: "Outbox lệch blockchain",
   PROVIDER_TIMEOUT: "Cổng thanh toán timeout",
+  RESALE_PAYMENT_MISMATCH: "Thanh toán resale sai lệch",
+  RESALE_CHAIN_TIMEOUT: "Chuyển vé resale quá hạn",
+  RESALE_REFUND_PENDING: "Resale chờ hoàn tiền",
+  RESALE_PAYOUT_PENDING: "Resale chờ payout người bán",
 };
 
 export default function OrganizerDashboardPage() {
@@ -43,6 +47,9 @@ export default function OrganizerDashboardPage() {
   const toast = useToast();
   const [analytics, setAnalytics] = useState(null);
   const [operationalIssues, setOperationalIssues] = useState([]);
+  const [resaleOperations, setResaleOperations] = useState([]);
+  const [resaleInputs, setResaleInputs] = useState({});
+  const [resaleActionId, setResaleActionId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [activeTab, setActiveTab] = useState("overview"); // "overview" | "bank"
@@ -74,15 +81,19 @@ export default function OrganizerDashboardPage() {
 
   const fetchAnalyticsAndSettings = async () => {
     try {
-      const [res, bankRes, issuesRes] = await Promise.all([
+      const [res, bankRes, issuesRes, resaleRes] = await Promise.all([
         api.get("/organizer/analytics"),
         api.get("/organizer/bank-settings").catch(() => ({ data: null })),
         user?.role === "ADMIN"
           ? api.get("/organizer/operations/issues").catch(() => ({ data: [] }))
           : Promise.resolve({ data: [] }),
+        user?.role === "ADMIN"
+          ? api.get("/marketplace/resale-operations").catch(() => ({ data: [] }))
+          : Promise.resolve({ data: [] }),
       ]);
       setAnalytics(res.data);
       setOperationalIssues(issuesRes.data || []);
+      setResaleOperations(resaleRes.data || []);
       if (bankRes.data) {
         setBankSettings({
           bankId: bankRes.data.bankId || "MB",
@@ -179,6 +190,38 @@ export default function OrganizerDashboardPage() {
     } finally {
       setExportingEventId(null);
     }
+  };
+
+  const updateResaleInput = (orderId, field, value) => {
+    setResaleInputs((current) => ({ ...current, [orderId]: { ...(current[orderId] || {}), [field]: value } }));
+  };
+
+  const runResaleAction = async (order, action) => {
+    const input = resaleInputs[order.id] || {};
+    setResaleActionId(order.id);
+    try {
+      if (action === "refund") {
+        if (!input.providerReference || !input.reason) throw new Error("Nhập mã hoàn tiền và lý do đối soát");
+        await api.post(`/marketplace/resale-orders/${order.id}/refunds`, {
+          providerReference: input.providerReference, reason: input.reason,
+        }, { headers: { "idempotency-key": `refund:${order.id}:${input.providerReference}` } });
+        toast.success("Đã ghi nhận hoàn tiền resale và khôi phục listing.");
+      } else if (action === "approve-payout") {
+        await api.post(`/marketplace/resale-orders/${order.id}/payouts`, {}, {
+          headers: { "idempotency-key": `payout:${order.id}` },
+        });
+        toast.success("Payout người bán đã được phê duyệt; chưa ghi nhận là đã trả tiền.");
+      } else if (action === "complete-payout") {
+        if (!input.providerReference) throw new Error("Nhập mã giao dịch payout ngân hàng");
+        await api.post(`/marketplace/resale-orders/${order.id}/payouts/complete`, {
+          providerReference: input.providerReference, paymentProof: input.paymentProof || undefined,
+        });
+        toast.success("Đã đối soát payout và ghi sổ seller payable.");
+      }
+      await fetchAnalyticsAndSettings();
+    } catch (error) {
+      toast.error(error.message || "Không thể xử lý resale operation");
+    } finally { setResaleActionId(null); }
   };
 
   if (loading) return <div className="text-center py-24 text-slate-400">Đang tải dữ liệu Ban tổ chức...</div>;
@@ -587,7 +630,7 @@ export default function OrganizerDashboardPage() {
         <div className="space-y-4">
           <div className="glass-card p-6 rounded-3xl border border-slate-800">
             <h3 className="text-lg font-bold text-white flex items-center gap-2">
-              <AlertTriangle className="w-5 h-5 text-amber-400" /> Hàng đợi đối soát M2
+              <AlertTriangle className="w-5 h-5 text-amber-400" /> Hàng đợi đối soát M2–M5
             </h3>
             <p className="mt-1 text-xs text-slate-400">Các sai lệch được reconciliation phát hiện tự động; không tự sửa hoặc ghi đè giao dịch tài chính.</p>
           </div>
@@ -613,6 +656,33 @@ export default function OrganizerDashboardPage() {
               ))}
             </div>
           )}
+
+          <div className="glass-card p-6 rounded-3xl border border-indigo-500/20 space-y-3">
+            <h3 className="text-lg font-bold text-white">Escrow, refund & seller payout M5</h3>
+            <p className="text-xs text-slate-400">Chỉ nhập mã provider sau khi đã kiểm tra PayOS/ngân hàng. Payout chỉ xuất hiện sau chain settlement.</p>
+            {resaleOperations.length === 0 ? (
+              <p className="py-4 text-sm text-emerald-300">Không có resale operation cần xử lý.</p>
+            ) : resaleOperations.map((order) => {
+              const input = resaleInputs[order.id] || {};
+              return (
+                <div key={order.id} className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
+                  <div className="flex flex-wrap justify-between gap-2 text-xs">
+                    <div><strong className="text-white">{order.eventName}</strong><div className="font-mono text-slate-500">{order.orderCode}</div></div>
+                    <div className="text-right"><span className="text-amber-300">{order.status}</span><div className="text-slate-400">Payout: {order.payoutStatus}</div></div>
+                  </div>
+                  <div className="grid sm:grid-cols-2 gap-2">
+                    <input value={input.providerReference || ""} onChange={(e) => updateResaleInput(order.id, "providerReference", e.target.value)} placeholder="Mã provider / ngân hàng" className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs" />
+                    <input value={input.reason || ""} onChange={(e) => updateResaleInput(order.id, "reason", e.target.value)} placeholder="Lý do refund / ghi chú" className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs" />
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {order.status === "REFUND_PENDING" && <button disabled={resaleActionId === order.id} onClick={() => runResaleAction(order, "refund")} className="px-3 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold">Xác nhận đã hoàn tiền</button>}
+                    {order.status === "SETTLED" && order.payoutStatus === "ELIGIBLE" && <button disabled={resaleActionId === order.id} onClick={() => runResaleAction(order, "approve-payout")} className="px-3 py-2 rounded-xl bg-amber-600 text-white text-xs font-bold">Phê duyệt payout</button>}
+                    {order.status === "SETTLED" && order.payoutStatus === "APPROVED" && <button disabled={resaleActionId === order.id} onClick={() => runResaleAction(order, "complete-payout")} className="px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">Xác nhận payout đã trả</button>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

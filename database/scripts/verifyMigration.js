@@ -35,6 +35,15 @@ const REQUIRED_M4_TABLES = [
   "checkin_attempts",
 ];
 
+const REQUIRED_M5_TABLES = [
+  "resale_orders",
+  "resale_payment_attempts",
+  "resale_payments",
+  "resale_webhook_receipts",
+  "resale_refunds",
+  "resale_payouts",
+];
+
 async function main() {
   const connection = await mysql.createConnection({
     host: process.env.DB_HOST || "localhost",
@@ -49,7 +58,7 @@ async function main() {
     const [tables] = await connection.query(
       `SELECT COUNT(*) AS count FROM information_schema.tables
        WHERE table_schema = DATABASE() AND table_name IN (?)`,
-      [[...REQUIRED_M1_TABLES, ...REQUIRED_M2_TABLES, ...REQUIRED_M3_TABLES, ...REQUIRED_M4_TABLES]]
+      [[...REQUIRED_M1_TABLES, ...REQUIRED_M2_TABLES, ...REQUIRED_M3_TABLES, ...REQUIRED_M4_TABLES, ...REQUIRED_M5_TABLES]]
     );
     const [m3Columns] = await connection.query(
       `SELECT COUNT(*) AS count FROM information_schema.columns WHERE table_schema = DATABASE()
@@ -66,18 +75,28 @@ async function main() {
          ('offline_catalogs','catalog_hash'), ('offline_catalogs','signed_payload')
        )`
     );
+    const [m5Columns] = await connection.query(
+      `SELECT COUNT(*) AS count FROM information_schema.columns WHERE table_schema = DATABASE()
+       AND (table_name, column_name) IN (
+         ('resale_orders','seller_net_amount'), ('resale_orders','organizer_royalty_amount'),
+         ('resale_orders','payout_status'), ('resale_orders','status_version'),
+         ('listings','reserved_order_id'), ('listings','status_version'),
+         ('listings','chain_listing_id'), ('listings','pending_action')
+       )`
+    );
 
     const appliedCount = Number(history[0]?.count);
     const tableCount = Number(tables[0]?.count);
-    const requiredTableCount = REQUIRED_M1_TABLES.length + REQUIRED_M2_TABLES.length + REQUIRED_M3_TABLES.length + REQUIRED_M4_TABLES.length;
-    if (appliedCount < 10) throw new Error(`Expected at least 10 migrations, found ${appliedCount}`);
+    const requiredTableCount = REQUIRED_M1_TABLES.length + REQUIRED_M2_TABLES.length + REQUIRED_M3_TABLES.length + REQUIRED_M4_TABLES.length + REQUIRED_M5_TABLES.length;
+    if (appliedCount < 11) throw new Error(`Expected at least 11 migrations, found ${appliedCount}`);
     if (tableCount !== requiredTableCount) {
       throw new Error(`Expected ${requiredTableCount} M1/M2/M3/M4 tables, found ${tableCount}`);
     }
     if (Number(m3Columns[0]?.count) !== 5) throw new Error("M3 blockchain transaction lifecycle columns are incomplete");
     if (Number(m4Columns[0]?.count) !== 10) throw new Error("M4 check-in security columns are incomplete");
+    if (Number(m5Columns[0]?.count) !== 8) throw new Error("M5 marketplace settlement columns are incomplete");
 
-    console.log(`Migration verification passed: ${appliedCount} migrations, ${tableCount} M1/M2/M3/M4 tables`);
+    console.log(`Migration verification passed: ${appliedCount} migrations, ${tableCount} M1/M2/M3/M4/M5 tables`);
   } finally {
     await connection.end();
   }
@@ -90,4 +109,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { REQUIRED_M1_TABLES, REQUIRED_M2_TABLES, REQUIRED_M3_TABLES, REQUIRED_M4_TABLES, main };
+module.exports = { REQUIRED_M1_TABLES, REQUIRED_M2_TABLES, REQUIRED_M3_TABLES, REQUIRED_M4_TABLES, REQUIRED_M5_TABLES, main };

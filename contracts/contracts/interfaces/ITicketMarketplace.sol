@@ -17,6 +17,7 @@ interface ITicketMarketplace {
     event ListingCancelled(uint256 indexed listingId, uint256 indexed tokenId, address indexed seller);
 
     function listAsset(uint256 tokenId, uint256 listingPrice, uint256 maxMultiplierBps) external returns (uint256);
+    function operatorListAsset(address seller, uint256 tokenId, uint256 listingPrice, uint256 maxMultiplierBps) external returns (uint256);
     function executeOperatorSale(uint256 listingId, address buyer, uint256 feeAmount) external;
     function cancelListing(uint256 listingId) external;
 }

@@ -124,6 +124,16 @@ const completeRefundSchema = z.object({
   providerReference: z.string().min(3, "Mã đối soát hoàn tiền không hợp lệ").max(191),
 });
 
+const completeResaleRefundSchema = z.object({
+  providerReference: z.string().min(3).max(191),
+  reason: z.string().min(5).max(500),
+});
+
+const completeResalePayoutSchema = z.object({
+  providerReference: z.string().min(3).max(191),
+  paymentProof: z.string().max(2000).optional(),
+});
+
 // === Checkin ===
 const verifyQRSchema = z.object({
   qrPayload: z.union([z.string(), z.object({}).passthrough()]),
@@ -193,6 +203,8 @@ module.exports = {
   updateEventStatusSchema,
   refundRequestSchema,
   completeRefundSchema,
+  completeResaleRefundSchema,
+  completeResalePayoutSchema,
   verifyQRSchema,
   syncOfflineSchema,
   provisionScannerSchema,

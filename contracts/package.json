@@ -11,6 +11,7 @@
     "deploy:amoy": "hardhat run scripts/deploy_testnet.js --network amoy",
     "wallet:fuji": "node scripts/prepare_fuji_wallet.js",
     "readiness:fuji": "node scripts/verify_fuji_readiness.js",
+    "canary:m5:fuji": "hardhat run scripts/m5_fuji_canary.js --network fuji",
     "inspect": "hardhat run scripts/inspect_onchain.js --network localhost"
   },
   "devDependencies": {

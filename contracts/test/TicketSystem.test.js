@@ -26,7 +26,7 @@ describe("VietTicket Chain critical invariants", function () {
     ticketRight = await TicketRight.deploy(owner.address);
     const TicketMarketplace = await ethers.getContractFactory("TicketMarketplace");
     ticketMarketplace = await TicketMarketplace.deploy(owner.address, await ticketRight.getAddress());
-    await ticketRight.grantRole(await ticketRight.OPERATOR_ROLE(), await ticketMarketplace.getAddress());
+    await ticketRight.grantRole(await ticketRight.MARKETPLACE_ROLE(), await ticketMarketplace.getAddress());
     const TicketRegistry = await ethers.getContractFactory("TicketRegistry");
     ticketRegistry = await TicketRegistry.deploy(owner.address);
     await ticketRegistry.grantRole(await ticketRegistry.GATE_STAFF_ROLE(), gateStaff.address);
@@ -62,6 +62,19 @@ describe("VietTicket Chain critical invariants", function () {
     await ticketRight.connect(seller).approve(await ticketMarketplace.getAddress(), 2);
     await expect(ticketMarketplace.connect(seller).listAsset(2, ethers.parseEther("0.11"), 11000))
       .to.emit(ticketMarketplace, "Listed");
+  });
+
+  it("lets only the operator escrow a custodial seller asset for backend-driven resale", async function () {
+    await mintRTT();
+    await expect(ticketRight.operatorTransferFrom(seller.address, owner.address, 2, 1))
+      .to.be.revertedWithCustomError(ticketRight, "AccessControlUnauthorizedAccount");
+    await expect(ticketMarketplace.connect(outsider).operatorListAsset(seller.address, 2, ethers.parseEther("0.11"), 11000))
+      .to.be.revertedWithCustomError(ticketMarketplace, "AccessControlUnauthorizedAccount");
+    await expect(ticketMarketplace.operatorListAsset(seller.address, 2, ethers.parseEther("0.11"), 11000))
+      .to.emit(ticketMarketplace, "Listed")
+      .withArgs(1, 2, seller.address, ethers.parseEther("0.11"));
+    expect(await ticketRight.ownerOf(2)).to.equal(await ticketMarketplace.getAddress());
+    expect((await ticketRight.getAsset(2)).status).to.equal(1); // LISTED
   });
 
   it("does not let a seller bypass the platform cap with a caller-supplied multiplier", async function () {

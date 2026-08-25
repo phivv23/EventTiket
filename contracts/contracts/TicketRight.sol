@@ -14,6 +14,7 @@ import "./interfaces/ITicketRight.sol";
 contract TicketRight is ERC721URIStorage, AccessControl, Pausable, ReentrancyGuard, ITicketRight {
     bytes32 public constant MINTER_ROLE = keccak256("MINTER_ROLE");
     bytes32 public constant OPERATOR_ROLE = keccak256("OPERATOR_ROLE");
+    bytes32 public constant MARKETPLACE_ROLE = keccak256("MARKETPLACE_ROLE");
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
 
     uint256 private _nextTokenId;
@@ -21,6 +22,11 @@ contract TicketRight is ERC721URIStorage, AccessControl, Pausable, ReentrancyGua
     mapping(uint256 => uint256) public rtbToRttMapping;
     mapping(bytes32 => uint256) public tokenByOperationKey;
     mapping(bytes32 => bytes32) private _operationPayloadHashes;
+
+    modifier onlyOperatorOrMarketplace() {
+        if (!hasRole(MARKETPLACE_ROLE, _msgSender())) _checkRole(OPERATOR_ROLE, _msgSender());
+        _;
+    }
 
     constructor(address defaultAdmin) ERC721("VietTicket Right", "VTR") {
         _grantRole(DEFAULT_ADMIN_ROLE, defaultAdmin);
@@ -138,7 +144,20 @@ contract TicketRight is ERC721URIStorage, AccessControl, Pausable, ReentrancyGua
         return rttTokenId;
     }
 
-    function setAssetStatus(uint256 tokenId, RightStatus newStatus) external onlyRole(OPERATOR_ROLE) {
+    function setAssetStatus(uint256 tokenId, RightStatus newStatus) external onlyOperatorOrMarketplace {
+        _assets[tokenId].status = newStatus;
+        emit AssetStatusChanged(tokenId, newStatus);
+    }
+
+    function operatorTransferFrom(
+        address from,
+        address to,
+        uint256 tokenId,
+        RightStatus newStatus
+    ) external onlyRole(MARKETPLACE_ROLE) whenNotPaused {
+        require(ownerOf(tokenId) == from, "Operator transfer owner mismatch");
+        require(to != address(0), "Invalid recipient");
+        _transfer(from, to, tokenId);
         _assets[tokenId].status = newStatus;
         emit AssetStatusChanged(tokenId, newStatus);
     }

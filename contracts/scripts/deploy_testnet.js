@@ -36,11 +36,11 @@ async function main() {
   const ticketMarketplaceAddress = await ticketMarketplace.getAddress();
   console.log(`   ✅ TicketMarketplace deployed at: ${ticketMarketplaceAddress}`);
 
-  // Grant OPERATOR_ROLE in TicketRight to Marketplace
-  const OPERATOR_ROLE = await ticketRight.OPERATOR_ROLE();
-  const tx = await ticketRight.grantRole(OPERATOR_ROLE, ticketMarketplaceAddress);
+  // Only the marketplace contract can perform operator escrow transfers.
+  const MARKETPLACE_ROLE = await ticketRight.MARKETPLACE_ROLE();
+  const tx = await ticketRight.grantRole(MARKETPLACE_ROLE, ticketMarketplaceAddress);
   await tx.wait(1);
-  console.log(`   ✅ Đã cấp quyền OPERATOR_ROLE cho TicketMarketplace`);
+  console.log(`   ✅ Đã cấp quyền MARKETPLACE_ROLE cho TicketMarketplace`);
 
   // 3. Deploy TicketRegistry
   console.log("\n3. Đang triển khai TicketRegistry.sol (Gate Check-in)...");
@@ -78,6 +78,7 @@ async function main() {
     ticketMarketplace.hasRole(await ticketMarketplace.OPERATOR_ROLE(), relayerAddress),
     ticketRegistry.hasRole(await ticketRegistry.REGISTRAR_ROLE(), relayerAddress),
     ticketRegistry.hasRole(await ticketRegistry.GATE_STAFF_ROLE(), relayerAddress),
+    ticketRight.hasRole(await ticketRight.MARKETPLACE_ROLE(), ticketMarketplaceAddress),
   ]);
   if (roleChecks.some((granted) => !granted)) throw new Error("Relayer role verification failed");
   const [rightTx, marketplaceTx, registryTx] = [
@@ -93,7 +94,7 @@ async function main() {
     provider: hre.ethers.provider,
     roles: {
       defaultAdmin: deployer.address,
-      TicketRight: { MINTER_ROLE: [relayerAddress], OPERATOR_ROLE: [relayerAddress, ticketMarketplaceAddress] },
+      TicketRight: { MINTER_ROLE: [relayerAddress], OPERATOR_ROLE: [relayerAddress], MARKETPLACE_ROLE: [ticketMarketplaceAddress] },
       TicketMarketplace: { OPERATOR_ROLE: [relayerAddress] },
       TicketRegistry: { REGISTRAR_ROLE: [relayerAddress], GATE_STAFF_ROLE: [relayerAddress] },
     },

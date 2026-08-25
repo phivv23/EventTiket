@@ -81,6 +81,8 @@ app.use("/api/auth/logout", authLimiter);
 app.use("/api/tickets/purchase-rtb", criticalLimiter);
 app.use("/api/checkins/verify", criticalLimiter);
 app.use("/api/payments/payos-webhook", criticalLimiter);
+app.use("/api/marketplace/listings/:id/buy", criticalLimiter);
+app.use("/api/marketplace/resale-orders/:id/payos", criticalLimiter);
 
 // Health & Metrics check
 app.get("/health", (req, res) => {
@@ -154,9 +156,12 @@ app.get("/metrics", observabilityGuard, async (req, res) => {
   let checkinConflictsOpen = 0;
   let checkinRejectedTotal = 0;
   let checkinProcessingStale = 0;
+  let resaleEscrowPending = 0;
+  let resaleRefundsPending = 0;
+  let resalePayoutsPending = 0;
   try {
     const pool = require("./config/database");
-    const [[outboxRows], [attemptRows], [conflictRows]] = await Promise.all([
+    const [[outboxRows], [attemptRows], [conflictRows], [resaleRows]] = await Promise.all([
       pool.query("SELECT COUNT(*) count FROM outbox_events WHERE status IN ('PENDING','FAILED','PROCESSING')"),
       pool.query(
         `SELECT SUM(result = 'REJECTED') rejected_count,
@@ -164,11 +169,20 @@ app.get("/metrics", observabilityGuard, async (req, res) => {
          FROM checkin_attempts`
       ),
       pool.query("SELECT COUNT(*) count FROM operational_issues WHERE issue_type = 'CHECKIN_CONFLICT' AND status IN ('OPEN','ACKNOWLEDGED')"),
+      pool.query(
+        `SELECT SUM(status IN ('PENDING_CHAIN','COMPENSATING','REFUND_PENDING')) escrow_pending,
+                SUM(status IN ('COMPENSATING','REFUND_PENDING')) refunds_pending,
+                SUM(status = 'SETTLED' AND payout_status IN ('ELIGIBLE','APPROVED')) payouts_pending
+         FROM resale_orders`
+      ),
     ]);
     pendingOutbox = Number(outboxRows[0]?.count || 0);
     checkinRejectedTotal = Number(attemptRows[0]?.rejected_count || 0);
     checkinProcessingStale = Number(attemptRows[0]?.stale_count || 0);
     checkinConflictsOpen = Number(conflictRows[0]?.count || 0);
+    resaleEscrowPending = Number(resaleRows[0]?.escrow_pending || 0);
+    resaleRefundsPending = Number(resaleRows[0]?.refunds_pending || 0);
+    resalePayoutsPending = Number(resaleRows[0]?.payouts_pending || 0);
   } catch {}
   res.type("text/plain; version=0.0.4").send([
     "# HELP vietticket_uptime_seconds Process uptime", "# TYPE vietticket_uptime_seconds gauge", `vietticket_uptime_seconds ${process.uptime()}`,
@@ -179,6 +193,9 @@ app.get("/metrics", observabilityGuard, async (req, res) => {
     "# HELP vietticket_checkin_conflicts_open Unresolved cross-gate check-in conflicts", "# TYPE vietticket_checkin_conflicts_open gauge", `vietticket_checkin_conflicts_open ${checkinConflictsOpen}`,
     "# HELP vietticket_checkin_rejected_total Persisted rejected check-in attempts", "# TYPE vietticket_checkin_rejected_total counter", `vietticket_checkin_rejected_total ${checkinRejectedTotal}`,
     "# HELP vietticket_checkin_processing_stale Check-in attempts processing for more than two minutes", "# TYPE vietticket_checkin_processing_stale gauge", `vietticket_checkin_processing_stale ${checkinProcessingStale}`,
+    "# HELP vietticket_resale_escrow_pending Paid resale orders not yet settled or refunded", "# TYPE vietticket_resale_escrow_pending gauge", `vietticket_resale_escrow_pending ${resaleEscrowPending}`,
+    "# HELP vietticket_resale_refunds_pending Resale compensations waiting for refund", "# TYPE vietticket_resale_refunds_pending gauge", `vietticket_resale_refunds_pending ${resaleRefundsPending}`,
+    "# HELP vietticket_resale_payouts_pending Settled resale orders waiting for seller payout", "# TYPE vietticket_resale_payouts_pending gauge", `vietticket_resale_payouts_pending ${resalePayoutsPending}`,
   ].join("\n") + "\n");
 });
 

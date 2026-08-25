@@ -51,6 +51,37 @@ const DETECTORS = [
       SELECT id AS entity_id, JSON_OBJECT('status', status, 'lastError', last_error) AS details
       FROM payment_attempts WHERE status = 'FAILED' AND last_error LIKE '%timeout%'`,
   },
+  {
+    key: "resalePaymentMismatch", issueType: "RESALE_PAYMENT_MISMATCH", severity: "CRITICAL", entityType: "RESALE_ORDER",
+    sql: `/* RESALE_PAYMENT_RECONCILIATION */
+      SELECT ro.id AS entity_id,
+       JSON_OBJECT('orderAmount', ro.gross_amount, 'paymentAmount', rp.amount, 'currency', rp.currency, 'status', ro.status) AS details
+      FROM resale_orders ro JOIN resale_payments rp ON rp.resale_order_id = ro.id
+      WHERE rp.amount <> ro.gross_amount OR rp.currency <> ro.currency
+         OR ro.status IN ('PAYMENT_PENDING','EXPIRED','CANCELLED')`,
+  },
+  {
+    key: "resaleChainTimeout", issueType: "RESALE_CHAIN_TIMEOUT", severity: "CRITICAL", entityType: "RESALE_ORDER",
+    sql: `/* RESALE_CHAIN_RECONCILIATION */
+      SELECT id AS entity_id,
+       JSON_OBJECT('status', status, 'chainSubmittedAt', chain_submitted_at, 'listingId', listing_id) AS details
+      FROM resale_orders WHERE status = 'PENDING_CHAIN'
+       AND chain_submitted_at < DATE_SUB(NOW(), INTERVAL 30 MINUTE)`,
+  },
+  {
+    key: "resaleRefundPending", issueType: "RESALE_REFUND_PENDING", severity: "CRITICAL", entityType: "RESALE_ORDER",
+    sql: `/* RESALE_REFUND_RECONCILIATION */
+      SELECT id AS entity_id, JSON_OBJECT('status', status, 'failureCode', failure_code) AS details
+      FROM resale_orders WHERE status IN ('COMPENSATING','REFUND_PENDING')
+       AND compensating_at < DATE_SUB(NOW(), INTERVAL 30 MINUTE)`,
+  },
+  {
+    key: "resalePayoutPending", issueType: "RESALE_PAYOUT_PENDING", severity: "WARNING", entityType: "RESALE_ORDER",
+    sql: `/* RESALE_PAYOUT_RECONCILIATION */
+      SELECT id AS entity_id, JSON_OBJECT('payoutStatus', payout_status, 'settledAt', settled_at) AS details
+      FROM resale_orders WHERE status = 'SETTLED' AND payout_status IN ('ELIGIBLE','APPROVED')
+       AND settled_at < DATE_SUB(NOW(), INTERVAL 24 HOUR)`,
+  },
 ];
 
 class ReconciliationService {

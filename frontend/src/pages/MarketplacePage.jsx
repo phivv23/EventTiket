@@ -28,6 +28,8 @@ export default function MarketplacePage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [buyingId, setBuyingId] = useState(null);
+  const [activeOrder, setActiveOrder] = useState(null);
+  const [checkout, setCheckout] = useState(null);
 
   // Filters State
   const [search, setSearch] = useState("");
@@ -61,6 +63,29 @@ export default function MarketplacePage() {
     fetchListings();
   }, [sortBy]);
 
+  useEffect(() => {
+    if (!activeOrder?.id || !["PAYMENT_PENDING", "PAID", "PENDING_CHAIN", "REFUND_PENDING"].includes(activeOrder.status)) return undefined;
+    const poll = async () => {
+      try {
+        const response = await api.get(`/marketplace/resale-orders/${activeOrder.id}`);
+        const next = response.data;
+        setActiveOrder(next);
+        if (next.status === "SETTLED") {
+          sessionStorage.removeItem(`resale-idempotency:${next.listingId}`);
+          toast.success("Vé đã được chuyển on-chain và tiền escrow đã settlement.");
+          fetchListings();
+        } else if (["REFUNDED", "EXPIRED", "CANCELLED"].includes(next.status)) {
+          fetchListings();
+        }
+      } catch (error) {
+        console.warn("Resale status polling failed", error);
+      }
+    };
+    poll();
+    const timer = window.setInterval(poll, 4000);
+    return () => window.clearInterval(timer);
+  }, [activeOrder?.id, activeOrder?.status]);
+
   const handleSearchSubmit = (e) => {
     e.preventDefault();
     fetchListings();
@@ -74,20 +99,37 @@ export default function MarketplacePage() {
 
     setBuyingId(listingId);
     try {
-      const response = await api.post(`/marketplace/listings/${listingId}/buy`);
-      const status = response.data?.status || response.data?.data?.status;
-      if (["PENDING_CHAIN", "PROCESSING", "PENDING_PAYMENT"].includes(status)) {
-        toast.info("Giao dịch đã được tiếp nhận và đang chờ xác nhận. Không gửi lại yêu cầu.");
-      } else {
-        toast.success("Giao dịch mua vé thứ cấp đã hoàn tất qua Operator Escrow.");
+      const storageKey = `resale-idempotency:${listingId}`;
+      let idempotencyKey = sessionStorage.getItem(storageKey);
+      if (!idempotencyKey) {
+        idempotencyKey = crypto.randomUUID();
+        sessionStorage.setItem(storageKey, idempotencyKey);
       }
-      setSelectedListing(null);
+      const response = await api.post(`/marketplace/listings/${listingId}/buy`, {}, {
+        headers: { "idempotency-key": idempotencyKey },
+      });
+      const order = response.data;
+      setActiveOrder({ id: order.resaleOrderId, ...order });
+      const paymentResponse = await api.post(`/marketplace/resale-orders/${order.resaleOrderId}/payos`);
+      setCheckout(paymentResponse.data);
+      toast.info("Listing đã được giữ 15 phút. Hãy hoàn tất thanh toán PayOS; tiền được giữ trong escrow đến khi chuyển vé on-chain.");
       fetchListings();
     } catch (err) {
       toast.error(err.response?.data?.message || err.message || "Giao dịch thất bại");
     } finally {
       setBuyingId(null);
     }
+  };
+
+  const resaleStateLabel = {
+    PAYMENT_PENDING: "Chờ thanh toán PayOS",
+    PAID: "Đã nhận tiền, đang chuẩn bị giao dịch",
+    PENDING_CHAIN: "Đang chờ xác nhận blockchain",
+    SETTLED: "Đã chuyển vé và settlement",
+    REFUND_PENDING: "Chuyển vé lỗi, đang chờ hoàn tiền",
+    REFUNDED: "Đã hoàn tiền",
+    EXPIRED: "Đã hết thời gian thanh toán",
+    CANCELLED: "Đã hủy",
   };
 
   return (
@@ -270,18 +312,35 @@ export default function MarketplacePage() {
 
             <div className="p-3 rounded-xl bg-indigo-950/40 border border-indigo-500/20 text-xs text-slate-300 flex items-start gap-2">
               <Lock className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
-              <span>
-                Sau khi thanh toán hoàn tất, quyền sở hữu RTT Token sẽ được chuyển giao tức thì sang ví của bạn qua Smart Contract Relayer.
-              </span>
+              <span>Tiền PayOS được giữ ở escrow. Quyền sở hữu Web2 và khoản phải trả người bán chỉ được ghi nhận sau khi giao dịch blockchain đủ confirmation.</span>
             </div>
+
+            {activeOrder && (
+              <div className="p-3 rounded-xl bg-slate-950 border border-slate-700 text-xs space-y-1">
+                <div className="text-slate-400">Mã resale: <span className="font-mono text-white">{activeOrder.orderCode}</span></div>
+                <div className="text-amber-300">{resaleStateLabel[activeOrder.status] || activeOrder.status}</div>
+                {activeOrder.failureCode && <div className="text-rose-300">Mã lỗi: {activeOrder.failureCode}</div>}
+              </div>
+            )}
+
+            {checkout?.checkoutUrl && activeOrder?.status === "PAYMENT_PENDING" && (
+              <a
+                href={checkout.checkoutUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="w-full py-3.5 rounded-2xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs flex items-center justify-center gap-2"
+              >
+                Mở PayOS để thanh toán
+              </a>
+            )}
 
             <button
               onClick={() => handleBuy(selectedListing.id)}
-              disabled={buyingId === selectedListing.id}
+              disabled={buyingId === selectedListing.id || Boolean(activeOrder)}
               className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/30 transition-all hover:scale-105"
             >
               <CheckCircle2 className="w-4 h-4" />
-              {buyingId === selectedListing.id ? "Đang xử lý Smart Contract..." : "Xác nhận Thanh toán & Nhận vé"}
+              {buyingId === selectedListing.id ? "Đang giữ listing..." : activeOrder ? "Đang theo dõi giao dịch" : "Giữ vé & tạo thanh toán PayOS"}
             </button>
           </div>
         </div>

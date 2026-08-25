@@ -28,5 +28,6 @@ interface ITicketRight is IERC721 {
     function tokenByOperationKey(bytes32 operationKey) external view returns (uint256);
     function convertRTBToRTT(uint256 rtbTokenId, string calldata rttUri) external returns (uint256);
     function setAssetStatus(uint256 tokenId, RightStatus newStatus) external;
+    function operatorTransferFrom(address from, address to, uint256 tokenId, RightStatus newStatus) external;
     function getAsset(uint256 tokenId) external view returns (AssetData memory);
 }

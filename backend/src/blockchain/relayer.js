@@ -164,6 +164,43 @@ class BlockchainRelayer {
     });
   }
 
+  async operatorListAssetOnChain(sellerAddress, tokenId, listingPrice, maxMultiplierBps, context = {}) {
+    const { ticketMarketplaceContract: contract, manifest } = await this.initialize();
+    const price = ethers.parseUnits(String(listingPrice), 12);
+    const multiplier = BigInt(maxMultiplierBps);
+    return this.executeOperation({
+      contractName: "TicketMarketplace", ...context, actionType: "RESALE_LIST", entityType: "LISTING",
+      args: [sellerAddress, tokenId, price, multiplier],
+      estimateGas: () => contract.operatorListAsset.estimateGas(sellerAddress, tokenId, price, multiplier),
+      submit: ({ nonce, fees, gasLimit }) => contract.operatorListAsset(sellerAddress, tokenId, price, multiplier, txOverrides(nonce, fees, gasLimit)),
+      recover: async () => {
+        const chainListingId = await contract.activeListingByTokenId(tokenId);
+        if (chainListingId === 0n) return null;
+        return recoveredFromEvent(contract, contract.filters.Listed(chainListingId, tokenId), manifest.contracts.TicketMarketplace.deploymentBlock, (event) => {
+          if (event.args.seller.toLowerCase() !== sellerAddress.toLowerCase()) throw Object.assign(new Error("Recovered listing seller mismatch"), { code: "CHAIN_RECOVERY_MISMATCH" });
+          return { chainListingId: Number(chainListingId) };
+        });
+      },
+      parseReceipt: async (receipt) => ({ chainListingId: Number(parsedEvent(contract, receipt, "Listed").args.listingId) }),
+    });
+  }
+
+  async cancelMarketplaceListingOnChain(chainListingId, context = {}) {
+    const { ticketMarketplaceContract: contract, manifest } = await this.initialize();
+    return this.executeOperation({
+      contractName: "TicketMarketplace", ...context, actionType: "RESALE_CANCEL", entityType: "LISTING",
+      args: [chainListingId],
+      estimateGas: () => contract.cancelListing.estimateGas(chainListingId),
+      submit: ({ nonce, fees, gasLimit }) => contract.cancelListing(chainListingId, txOverrides(nonce, fees, gasLimit)),
+      recover: async () => {
+        const listing = await contract.listings(chainListingId);
+        if (listing.isActive) return null;
+        return recoveredFromEvent(contract, contract.filters.ListingCancelled(chainListingId), manifest.contracts.TicketMarketplace.deploymentBlock, () => ({}));
+      },
+      parseReceipt: async (receipt) => { parsedEvent(contract, receipt, "ListingCancelled"); return {}; },
+    });
+  }
+
   async registerTicketOnChain(ticketHash, eventId, rttTokenId, context = {}) {
     const { ticketRegistryContract: contract, manifest } = await this.initialize();
     const hash = asTicketHash(ticketHash);

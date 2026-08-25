@@ -37,7 +37,26 @@ contract TicketMarketplace is AccessControl, Pausable, ReentrancyGuard, ITicketM
         uint256 listingPrice,
         uint256 maxMultiplierBps // e.g. 11000 for 110% (1.10x)
     ) external whenNotPaused nonReentrant returns (uint256) {
-        address seller = _msgSender();
+        return _listAsset(_msgSender(), tokenId, listingPrice, maxMultiplierBps, false);
+    }
+
+    function operatorListAsset(
+        address seller,
+        uint256 tokenId,
+        uint256 listingPrice,
+        uint256 maxMultiplierBps
+    ) external onlyRole(OPERATOR_ROLE) whenNotPaused nonReentrant returns (uint256) {
+        require(seller != address(0), "Invalid seller");
+        return _listAsset(seller, tokenId, listingPrice, maxMultiplierBps, true);
+    }
+
+    function _listAsset(
+        address seller,
+        uint256 tokenId,
+        uint256 listingPrice,
+        uint256 maxMultiplierBps,
+        bool operatorCustody
+    ) internal returns (uint256) {
         require(ticketRightContract.ownerOf(tokenId) == seller, "Caller is not asset owner");
         require(maxMultiplierBps <= PLATFORM_MAX_MULTIPLIER_BPS, "Multiplier exceeds platform cap");
 
@@ -50,8 +69,12 @@ contract TicketMarketplace is AccessControl, Pausable, ReentrancyGuard, ITicketM
         require(listingPrice > 0, "Invalid price");
 
         // Escrow transfer to Marketplace
-        ticketRightContract.transferFrom(seller, address(this), tokenId);
-        ticketRightContract.setAssetStatus(tokenId, ITicketRight.RightStatus.LISTED);
+        if (operatorCustody) {
+            ticketRightContract.operatorTransferFrom(seller, address(this), tokenId, ITicketRight.RightStatus.LISTED);
+        } else {
+            ticketRightContract.transferFrom(seller, address(this), tokenId);
+            ticketRightContract.setAssetStatus(tokenId, ITicketRight.RightStatus.LISTED);
+        }
 
         uint256 listingId = _nextListingId++;
         listings[listingId] = Listing({

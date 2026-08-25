@@ -9,6 +9,7 @@ test("daily reconciliation creates idempotent operations issues for every M2 mis
   const calls = [];
   const pool = { async query(sql, params = []) {
     calls.push({ sql, params });
+    if (sql.includes("RESALE_")) return [[], []];
     if (sql.includes("PAYMENT_RECONCILIATION")) return [[{ entity_id: "order-payment", details: "{}" }], []];
     if (sql.includes("LEDGER_RECONCILIATION")) return [[{ entity_id: "ledger-1", details: "{}" }], []];
     if (sql.includes("FULFILLMENT_RECONCILIATION")) return [[{ entity_id: "order-stuck", details: "{}" }], []];
@@ -25,6 +26,10 @@ test("daily reconciliation creates idempotent operations issues for every M2 mis
     refundPending: 1,
     outboxChainMismatch: 1,
     providerTimeout: 1,
+    resalePaymentMismatch: 0,
+    resaleChainTimeout: 0,
+    resaleRefundPending: 0,
+    resalePayoutPending: 0,
     total: 6,
   });
   assert.equal(calls.filter((call) => call.sql.includes("INSERT INTO operational_issues")).length, 6);

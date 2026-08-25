@@ -1,5 +1,14 @@
 const { v4: uuidv4 } = require("uuid");
+const crypto = require("node:crypto");
 const pool = require("../config/database");
+const { buildResaleSnapshot } = require("../domain/resale");
+const { createHttpError } = require("../utils/httpError");
+
+function resaleOrderCode(id) {
+  const digest = crypto.createHash("sha256").update(id).digest();
+  const numeric = (digest.readBigUInt64BE(0) % 800000000000000n) + 100000000000000n;
+  return `RS-${numeric}`;
+}
 
 class MarketplaceService {
   /**
@@ -79,22 +88,41 @@ class MarketplaceService {
         );
       }
 
-      const platformFee = (numericPrice * Number(policy.platform_fee_percent)) / 100;
-      const listingId = "lst-" + uuidv4().slice(0, 8);
+      const snapshot = buildResaleSnapshot({
+        listingPrice: numericPrice,
+        originalPrice,
+        maxPriceMultiplier: policy.max_price_multiplier,
+        platformFeePercent: policy.platform_fee_percent,
+        organizerRoyaltyPercent: policy.organizer_royalty_percent,
+      });
+      const platformFee = snapshot.platformFeeAmount;
+      const listingId = uuidv4();
       const expiresAt = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 19).replace('T', ' ');
 
       // Insert listing
       await connection.query(
-        `INSERT INTO listings (id, asset_type, asset_id, token_id, seller_user_id, event_id, original_price, listing_price, fee_amount, status, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?)`,
+        `INSERT INTO listings (id, asset_type, asset_id, token_id, seller_user_id, event_id, original_price, listing_price, fee_amount, status, pending_action, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_CHAIN', 'LISTING', ?)`,
         [listingId, assetType, assetId, tokenId, sellerUserId, eventId, originalPrice, numericPrice, platformFee, expiresAt]
       );
 
-      // Update RTT status to LISTED
-      await connection.query("UPDATE rtts SET status = 'LISTED' WHERE id = ?", [assetId]);
+      await connection.query("UPDATE rtts SET status = 'LISTING_PENDING' WHERE id = ?", [assetId]);
+      await connection.query(
+        `INSERT INTO outbox_events (id,event_key,aggregate_type,aggregate_id,event_type,payload,status)
+         VALUES (UUID(), ?, 'LISTING', ?, 'LIST_MARKETPLACE_ASSET', ?, 'PENDING')`,
+        [
+          `LIST_MARKETPLACE_ASSET:${listingId}`,
+          listingId,
+          JSON.stringify({
+            listingId, rttId: assetId, sellerAddress: sellerWalletAddress, tokenId,
+            listingPrice: numericPrice,
+            maxMultiplierBps: Math.round(Number(policy.max_price_multiplier) * 10000),
+          }),
+        ]
+      );
 
       await connection.commit();
-      return { listingId, listingPrice: numericPrice, maxAllowedPrice, feeAmount: platformFee, status: "ACTIVE" };
+      return { listingId, listingPrice: numericPrice, maxAllowedPrice, feeAmount: platformFee, status: "PENDING_CHAIN" };
     } catch (err) {
       await connection.rollback();
       throw err;
@@ -155,28 +183,54 @@ class MarketplaceService {
   /**
    * Buy Resale Ticket
    */
-  async buyResaleAsset(buyerUserId, listingId) {
+  async buyResaleAsset(buyerUserId, listingId, idempotencyKey) {
+    if (!idempotencyKey || String(idempotencyKey).length > 191) {
+      throw createHttpError(400, "A valid idempotency key is required", "IDEMPOTENCY_KEY_REQUIRED");
+    }
     const connection = await pool.getConnection();
     try {
       await connection.beginTransaction();
 
+      const [existing] = await connection.query(
+        "SELECT * FROM resale_orders WHERE buyer_user_id = ? AND idempotency_key = ? FOR UPDATE",
+        [buyerUserId, idempotencyKey]
+      );
+      if (existing.length) {
+        await connection.commit();
+        return {
+          resaleOrderId: existing[0].id,
+          orderCode: existing[0].order_code,
+          listingId: existing[0].listing_id,
+          amount: Number(existing[0].gross_amount),
+          currency: existing[0].currency,
+          status: existing[0].status,
+          expiresAt: existing[0].expires_at,
+          idempotent: true,
+        };
+      }
+
       const [listings] = await connection.query(
-        "SELECT * FROM listings WHERE id = ? FOR UPDATE",
+        `SELECT l.*, p.resale_enabled, p.max_price_multiplier, p.platform_fee_percent,
+                p.organizer_royalty_percent, r.status rtt_status, r.owner_wallet seller_wallet
+         FROM listings l
+         JOIN rtts r ON r.id = l.asset_id
+         JOIN event_resale_policies p ON p.event_id = l.event_id
+         WHERE l.id = ? FOR UPDATE`,
         [listingId]
       );
       if (listings.length === 0) throw new Error("Listing not found");
       const listing = listings[0];
 
-      if (listing.status !== "ACTIVE") {
+      if (listing.status !== "ACTIVE" || (listing.expires_at && new Date(listing.expires_at).getTime() <= Date.now())) {
         throw new Error("Listing is no longer active");
       }
+      if (!Number(listing.resale_enabled)) throw createHttpError(409, "Resale is disabled for this event", "RESALE_DISABLED");
+      if (!listing.chain_listing_id) throw createHttpError(409, "Listing is not confirmed on-chain", "LISTING_NOT_CONFIRMED");
       if (listing.seller_user_id === buyerUserId) {
         throw new Error("You cannot purchase your own listing");
       }
 
-      // Check RTT asset state
-      const [rtts] = await connection.query("SELECT * FROM rtts WHERE id = ? FOR UPDATE", [listing.asset_id]);
-      if (rtts.length === 0 || rtts[0].status !== "LISTED") {
+      if (listing.rtt_status !== "LISTED") {
         throw new Error("Asset is no longer available for resale purchase");
       }
 
@@ -185,44 +239,49 @@ class MarketplaceService {
       if (buyerWallets.length === 0) throw new Error("Buyer wallet not found");
       const buyerWalletAddress = buyerWallets[0].address;
 
-      // C4: Verify payment record exists for this resale purchase
-      const [payments] = await connection.query(
-        `SELECT id, status FROM payments
-         WHERE order_id = ? AND status = 'SUCCESS'
-         LIMIT 1`,
-        [listingId]
-      );
-      if (payments.length === 0) {
-        throw new Error("Payment required before completing resale purchase. No successful payment record found.");
-      }
-
-      // Stage the sale until the on-chain operator transfer is confirmed.
-      await connection.query("UPDATE listings SET status = 'PENDING_CHAIN' WHERE id = ?", [listingId]);
-
-      // 2. Transfer RTT to buyer in MySQL
-      await connection.query("UPDATE rtts SET pending_owner_wallet = ?, status = 'TRANSFER_PENDING' WHERE id = ?", [
-        buyerWalletAddress,
-        listing.asset_id,
-      ]);
-
-      // 3. Record transfer history
-      const transferId = "trf-" + uuidv4().slice(0, 8);
-      const txHash = null;
+      const snapshot = buildResaleSnapshot({
+        listingPrice: listing.listing_price,
+        originalPrice: listing.original_price,
+        maxPriceMultiplier: listing.max_price_multiplier,
+        platformFeePercent: listing.platform_fee_percent,
+        organizerRoyaltyPercent: listing.organizer_royalty_percent,
+      });
+      const resaleOrderId = uuidv4();
+      const orderCode = resaleOrderCode(resaleOrderId);
+      const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString().slice(0, 19).replace("T", " ");
       await connection.query(
-        `INSERT INTO transfers (id, asset_type, asset_id, from_user_id, to_user_id, transfer_type, fee_amount, tx_hash)
-         VALUES (?, ?, ?, ?, ?, 'MARKETPLACE_SALE', ?, ?)`,
-        [transferId, listing.asset_type, listing.asset_id, listing.seller_user_id, buyerUserId, listing.fee_amount, txHash]
+        `INSERT INTO resale_orders
+         (id,order_code,idempotency_key,listing_id,event_id,asset_id,buyer_user_id,seller_user_id,
+          buyer_wallet,seller_wallet,gross_amount,platform_fee_amount,organizer_royalty_amount,seller_net_amount,
+          original_price_snapshot,max_price_multiplier_snapshot,platform_fee_percent_snapshot,
+          organizer_royalty_percent_snapshot,currency,status,payout_status,expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'VND', 'PAYMENT_PENDING', 'BLOCKED', ?)`,
+        [
+          resaleOrderId, orderCode, idempotencyKey, listing.id, listing.event_id, listing.asset_id,
+          buyerUserId, listing.seller_user_id, buyerWalletAddress, listing.seller_wallet,
+          snapshot.grossAmount, snapshot.platformFeeAmount, snapshot.organizerRoyaltyAmount,
+          snapshot.sellerNetAmount, snapshot.originalPrice, snapshot.maxPriceMultiplier,
+          snapshot.platformFeePercent, snapshot.organizerRoyaltyPercent, expiresAt,
+        ]
       );
-
-      // 4. Outbox Event for Smart Contract Operator Resale Execution (Dispatched via OutboxPoller)
-      await connection.query(
-        `INSERT INTO outbox_events (id, event_key, aggregate_type, aggregate_id, event_type, payload, status)
-         VALUES (UUID(), ?, 'LISTING', ?, 'EXECUTE_OPERATOR_SALE', ?, 'PENDING')`,
-        [`EXECUTE_OPERATOR_SALE:${listingId}`, listingId, JSON.stringify({ listingId, rttId: listing.asset_id, buyerAddress: buyerWalletAddress, feeAmount: listing.fee_amount })]
+      const [reserved] = await connection.query(
+        `UPDATE listings SET status = 'PENDING_PAYMENT', pending_action = 'SALE', reserved_order_id = ?, reserved_at = NOW(),
+         status_version = status_version + 1 WHERE id = ? AND status = 'ACTIVE' AND reserved_order_id IS NULL`,
+        [resaleOrderId, listing.id]
       );
+      if (!reserved.affectedRows) throw createHttpError(409, "Listing was reserved by another buyer", "LISTING_ALREADY_RESERVED");
 
       await connection.commit();
-      return { success: true, listingId, pendingOwner: buyerWalletAddress, transferId, status: "PENDING_CHAIN" };
+      return {
+        resaleOrderId,
+        orderCode,
+        listingId,
+        amount: snapshot.grossAmount,
+        currency: snapshot.currency,
+        status: "PAYMENT_PENDING",
+        expiresAt,
+        idempotent: false,
+      };
     } catch (err) {
       await connection.rollback();
       throw err;
@@ -250,14 +309,16 @@ class MarketplaceService {
         throw new Error(`Cannot cancel listing with status: ${listing.status}`);
       }
 
-      // Mark listing CANCELLED
-      await connection.query("UPDATE listings SET status = 'CANCELLED' WHERE id = ?", [listingId]);
-
-      // Revert RTT to MINTED
-      await connection.query("UPDATE rtts SET status = 'MINTED' WHERE id = ?", [listing.asset_id]);
+      if (!listing.chain_listing_id) throw createHttpError(409, "Listing is not confirmed on-chain", "LISTING_NOT_CONFIRMED");
+      await connection.query("UPDATE listings SET status = 'PENDING_CHAIN', pending_action = 'CANCEL', status_version = status_version + 1 WHERE id = ?", [listingId]);
+      await connection.query(
+        `INSERT INTO outbox_events (id,event_key,aggregate_type,aggregate_id,event_type,payload,status)
+         VALUES (UUID(), ?, 'LISTING', ?, 'CANCEL_MARKETPLACE_LISTING', ?, 'PENDING')`,
+        [`CANCEL_MARKETPLACE_LISTING:${listingId}`, listingId, JSON.stringify({ listingId, rttId: listing.asset_id, chainListingId: String(listing.chain_listing_id) })]
+      );
 
       await connection.commit();
-      return { success: true, listingId, status: "CANCELLED" };
+      return { success: true, listingId, status: "PENDING_CHAIN", pendingAction: "CANCEL" };
     } catch (err) {
       await connection.rollback();
       throw err;
@@ -285,3 +346,5 @@ class MarketplaceService {
 }
 
 module.exports = new MarketplaceService();
+module.exports.MarketplaceService = MarketplaceService;
+module.exports.resaleOrderCode = resaleOrderCode;
